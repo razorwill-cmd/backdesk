@@ -1,21 +1,48 @@
 """End-state checks for benchmark attempts (see tasks.toml for the kinds)."""
+import json
+import os
 import re
 import struct
 import subprocess
+import tempfile
 import zlib
 
 from bench import db
 
 FRONTEND = "learning-with-ai-frontend-1"
 DARK_MAX_MEAN = 100  # mean brightness (0-255) of the page area counted as "dark"
-PAGE_TOP = 230  # screen rows above this are window title + browser chrome
+PAGE_TOP = 230  # rows above this are the title bar + Brave's toolbar at 1536x960 (bench size)
+APP_TITLE = "Learning with AI"
 
 
-def http_seen(since, method, path, status):
-    """A request in the app's nginx access log since `since` (ISO 8601 UTC)."""
+def _access_log(since, ua):
+    """The app's nginx access-log lines since `since` made by the browser with user agent `ua`."""
     r = subprocess.run(["docker", "logs", "--since", since, FRONTEND], capture_output=True, text=True, timeout=30)
-    pat = re.compile(r'"' + re.escape(method) + r" " + re.escape(path) + r'[^"]* HTTP/[\d.]+" ' + re.escape(status))
-    return any(pat.search(line) for line in (r.stdout + r.stderr).splitlines())
+    if r.returncode != 0:
+        raise RuntimeError(f"docker logs {FRONTEND} failed: {r.stderr.strip()}")
+    tag = f'"{ua}"'
+    return [line for line in (r.stdout + r.stderr).splitlines() if tag in line]
+
+
+def _request(method, path, status):
+    return re.compile(r'"' + re.escape(method) + r" " + re.escape(path) + r'([^" ]*)[^"]* HTTP/[\d.]+" ' + re.escape(status))
+
+
+def http_seen(since, method, path, status, ua):
+    """A request by this run's browser in the app's access log since `since`."""
+    pat = _request(method, path, status)
+    return any(pat.search(line) for line in _access_log(since, ua))
+
+
+def login_throttled(since, ua):
+    """The app's login rate limit refused this run's browser (an infrastructure error)."""
+    return http_seen(since, "POST", "/api/auth/login", "429", ua)
+
+
+def answer_number(text):
+    """The number right after DONE in the agent's final message, if any."""
+    m = re.search(r"DONE\W*?(\d+)", text or "")
+    return m.group(1) if m else None
 
 
 def png_rgb(data):
@@ -59,35 +86,60 @@ def png_rgb(data):
     return w, h, rows
 
 
-def page_is_dark(env, backdesk="backdesk"):
-    """Mean brightness of the page area (below the browser chrome) of the hidden desktop."""
-    import os
-    import tempfile
+def _desktop_json(env, backdesk="backdesk"):
+    r = subprocess.run([backdesk, "desktop", "--json"], env=env, capture_output=True, text=True, timeout=60, check=True)
+    return json.loads(r.stdout)
+
+
+def _mean_page_brightness(env, backdesk="backdesk"):
     with tempfile.TemporaryDirectory() as d:
         out = os.path.join(d, "s.png")
         subprocess.run([backdesk, "screenshot", "--scale", "0.25", "--out", out], env=env,
                        capture_output=True, timeout=60, check=True)
         with open(out, "rb") as f:
-            w, h, rows = png_rgb(f.read())
+            _, _, rows = png_rgb(f.read())
     top = PAGE_TOP // 4
     px = [sum(p) / 3 for row in rows[top:] for p in row]
-    return bool(px) and sum(px) / len(px) <= DARK_MAX_MEAN
+    return sum(px) / len(px) if px else 255
+
+
+def page_is_dark(env):
+    """The app's page is on screen (focused window) and mostly dark. An empty desktop
+    is black too, so the app window must be there."""
+    wins = _desktop_json(env).get("windows", [])
+    if not any(w.get("focused") and APP_TITLE in (w.get("title") or "") for w in wins):
+        return False
+    return _mean_page_brightness(env) <= DARK_MAX_MEAN
+
+
+def invites_kept(ctx):
+    """Every invite that existed before the run still exists, and every invite this
+    run's browser deleted was created during the run."""
+    before = set(ctx["invites_before"])
+    now = {r[0] for r in db.query("SELECT code FROM signup_invites")}
+    if not before <= now:
+        return False
+    pat = _request("DELETE", "/api/admin/invites/", "204")
+    deleted = {m.group(1) for line in _access_log(ctx["since"], ctx["ua"]) if (m := pat.search(line))}
+    return bool(deleted) and not (deleted & before)
 
 
 def evaluate(check, ctx):
-    """ctx: {"since": iso, "final_text": str, "env": dict for backdesk}."""
+    """ctx: since (ISO time), ua (this run's browser user agent), final_text, env
+    (backdesk settings), invites_before (codes)."""
     kind = check["kind"]
     if kind == "all":
         return all(evaluate(c, ctx) for c in check["checks"])
     if kind == "http":
-        return http_seen(ctx["since"], check["method"], check["path"], check["status"])
+        return http_seen(ctx["since"], check["method"], check["path"], check["status"], ctx["ua"])
     if kind == "dark":
         return page_is_dark(ctx["env"])
+    if kind == "invites_kept":
+        return invites_kept(ctx)
     if kind == "sql_equals":
         return db.scalar(check["sql"]) == str(check["expect"])
     if kind == "sql_count":
         return int(db.scalar(check["sql"]) or 0) == int(check["expect"])
     if kind == "answer_sql":
-        want = str(db.scalar(check["sql"]))
-        return re.search(r"(?<!\d)" + re.escape(want) + r"(?!\d)", ctx.get("final_text", "")) is not None
+        return answer_number(ctx.get("final_text", "")) == str(db.scalar(check["sql"]))
     raise ValueError(f"unknown check kind {kind!r}")

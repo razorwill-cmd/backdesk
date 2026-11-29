@@ -26,6 +26,15 @@ def bench_env():
     }
 
 
+BRAVE_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
+DEFAULT_MODEL = "claude-opus-5-5"
+
+
+def run_env(marker):
+    """bench_env plus a user agent that tags this run's browser requests in the app's log."""
+    return {**bench_env(), "BACKDESK_BROWSER_UA": f"{BRAVE_UA} backdesk-bench/{marker}"}
+
+
 def _env():
     return {**os.environ, **bench_env()}
 
@@ -37,10 +46,10 @@ def reset():
     subprocess.run([BACKDESK, "start"], env=_env(), capture_output=True, timeout=60, check=True)
 
 
-def claude_cmd(prompt, mcp_config):
+def claude_cmd(prompt, mcp_config, model=DEFAULT_MODEL):
     # The prompt goes right after -p: --disallowedTools takes every following word.
     return [
-        "claude", "-p", prompt,
+        "claude", "-p", prompt, "--model", model,
         "--output-format", "stream-json", "--verbose",
         "--strict-mcp-config", "--mcp-config", mcp_config,
         "--setting-sources", "",  # no user hooks/plugins: a plain agent with only backdesk
@@ -67,7 +76,7 @@ def _read_jsonl(path):
     return out
 
 
-def run_one(task, n, outdir, timeout=300):
+def run_one(task, n, outdir, timeout=300, model=DEFAULT_MODEL):
     """One attempt of `task`; writes <task>-<n>.json in outdir and returns its result."""
     base = os.path.join(outdir, f"{task.id}-{n}")
     marker = f"{n}{secrets.token_hex(3)}"
@@ -76,13 +85,15 @@ def run_one(task, n, outdir, timeout=300):
     cfg = base + ".mcp.json"
     with open(cfg, "w") as f:
         json.dump({"mcpServers": {"backdesk": {"command": BACKDESK, "args": [],
-                   "env": {**bench_env(), "BACKDESK_JOURNAL": journal}}}}, f)
+                   "env": {**run_env(marker), "BACKDESK_JOURNAL": journal}}}}, f)
+    invites_before = [r[0] for r in db.query("SELECT code FROM signup_invites")]
+    ua = run_env(marker)["BACKDESK_BROWSER_UA"]
     since = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
     time.sleep(1)  # docker --since has 1 s resolution
     started = time.monotonic()
     timed_out = False
     with open(base + ".stream.jsonl", "w") as out, open(base + ".stderr.txt", "w") as err:
-        p = subprocess.Popen(claude_cmd(task.render(marker), cfg), stdout=out, stderr=err,
+        p = subprocess.Popen(claude_cmd(task.render(marker), cfg, model), stdout=out, stderr=err,
                              stdin=subprocess.DEVNULL, cwd=outdir)
         try:
             p.wait(timeout=timeout)
@@ -93,14 +104,23 @@ def run_one(task, n, outdir, timeout=300):
     wall = round(time.monotonic() - started, 1)
     stream = _read_jsonl(base + ".stream.jsonl")
     m = metrics.from_run(_read_jsonl(journal), stream)
-    model = next((e.get("model") for e in stream if e.get("type") == "system" and e.get("subtype") == "init"), None)
+    model = next((e.get("model") for e in stream if e.get("type") == "system" and e.get("subtype") == "init"), model)
+    infra_error = None
     try:
-        ok = not timed_out and evaluate(task.check_for(marker), {"since": since, "final_text": m["final_text"], "env": _env()})
-    except Exception as e:  # a broken check is a failed attempt, not a crashed benchmark
-        ok = False
-        m["check_error"] = str(e)
-    result = {"task": task.id, "run": n, "marker": marker, "success": ok, "timed_out": timed_out,
-              "wall_seconds": wall, "model": model, "mistakes": metrics.mistakes(m, ok), **m}
+        if checks.login_throttled(since, ua):
+            infra_error = "the app's login rate limit refused the sign-in (HTTP 429)"
+    except Exception as e:
+        infra_error = f"could not read the app's access log: {e}"
+    ok = None
+    if not infra_error:
+        ctx = {"since": since, "ua": ua, "final_text": m["final_text"], "env": _env(), "invites_before": invites_before}
+        try:
+            ok = not timed_out and evaluate(task.check_for(marker), ctx)
+        except Exception as e:  # a broken check is a failed attempt, not a crashed benchmark
+            ok = False
+            m["check_error"] = str(e)
+    result = {"task": task.id, "run": n, "marker": marker, "success": ok, "infra_error": infra_error, "timed_out": timed_out,
+              "wall_seconds": wall, "model": model, "mistakes": metrics.mistakes(m, bool(ok)), **m}
     with open(base + ".json", "w") as f:
         json.dump(result, f, indent=2)
     return result
@@ -111,17 +131,23 @@ def main():
     ap.add_argument("--tasks", help="comma-separated task ids (default: all)")
     ap.add_argument("--runs", type=int, default=3)
     ap.add_argument("--timeout", type=int, default=300)
+    ap.add_argument("--model", default=DEFAULT_MODEL)
     a = ap.parse_args()
     all_tasks = tasks.load(os.path.join(HERE, "tasks.toml"))
-    chosen = [t for t in all_tasks if not a.tasks or t.id in a.tasks.split(",")]
+    wanted = a.tasks.split(",") if a.tasks else [t.id for t in all_tasks]
+    unknown = sorted(set(wanted) - {t.id for t in all_tasks})
+    if unknown:
+        ap.error(f"unknown task ids: {', '.join(unknown)}")
+    chosen = [t for t in all_tasks if t.id in wanted]
     outdir = os.path.join(HERE, "results", datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
     os.makedirs(outdir)
     print(outdir, flush=True)
     try:
         for t in chosen:
             for n in range(1, a.runs + 1):
-                r = run_one(t, n, outdir, a.timeout)
-                print(f"{t.id}-{n}: {'ok' if r['success'] else 'FAIL'} {r['wall_seconds']}s "
+                r = run_one(t, n, outdir, a.timeout, a.model)
+                status = "INFRA" if r["infra_error"] else ("ok" if r["success"] else "FAIL")
+                print(f"{t.id}-{n}: {status} {r['wall_seconds']}s "
                       f"calls={r['tool_calls']} mistakes={r['mistakes']} ${r['cost_usd']:.3f}", flush=True)
     finally:
         subprocess.run([BACKDESK, "stop"], env=_env(), capture_output=True, timeout=60)

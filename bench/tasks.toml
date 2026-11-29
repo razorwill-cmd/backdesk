@@ -1,9 +1,11 @@
 # Benchmark tasks. Every attempt gets a unique {marker}; anything a task creates
 # carries it, so leftovers from one attempt can't make another one pass.
 # Check kinds:
-#   http      — a request in the app's web-server log during the attempt
-#               (method, path prefix, status prefix)
-#   dark      — the final screen is mostly dark (theme is stored in the browser only)
+#   http      — a request by this attempt's browser (tagged user agent) in the app's
+#               web-server log during the attempt (method, path prefix, status prefix)
+#   dark      — the app window is focused and mostly dark (theme is browser-only)
+#   invites_kept — no invite that existed before the attempt was deleted, and the
+#               deleted one was created during the attempt
 #   sql_equals / sql_count — a query's single value
 #   answer_sql — the agent's final message contains the query's value
 #   all       — every sub-check in `checks`
@@ -38,6 +40,7 @@ check = { kind = "all", checks = [
   { kind = "http", method = "POST", path = "/api/admin/invites", status = "201" },
   { kind = "http", method = "DELETE", path = "/api/admin/invites/", status = "204" },
   { kind = "sql_count", sql = "SELECT COUNT(*) FROM signup_invites WHERE note = 'bench-{marker}'", expect = 0 },
+  { kind = "invites_kept" },
 ] }
 
 [[task]]

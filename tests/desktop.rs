@@ -133,3 +133,19 @@ async fn no_change_field_by_default() {
     assert!(last_journal_line(t.path()).get("changed").is_none());
     d.shutdown().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn journal_detects_change_that_arrives_late() {
+    // The screen changes ~1 s after the click: a fixed 300 ms look would miss it.
+    let t = TestDir::new();
+    set("BACKDESK_JOURNAL_SCREEN", Some("1"));
+    let d = Desktop::new("test").await.unwrap();
+    set("BACKDESK_JOURNAL_SCREEN", None);
+    d.launch("foot -a late sh -c 'sleep 2.0; seq 1 40; sleep 30'", None, std::time::Duration::from_secs(5), Then::None)
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+    d.click(Some((400, 300)), backdesk::input::Button::Left, false, Then::None).await.unwrap();
+    assert_eq!(last_journal_line(t.path())["changed"], true);
+    d.shutdown().await.unwrap();
+}

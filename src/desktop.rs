@@ -81,8 +81,10 @@ fn flag(name: &str) -> bool {
     std::env::var(name).is_ok_and(|v| !v.is_empty() && v != "0")
 }
 
-/// How long after an action to look for its effect on screen (journal "changed").
-const SCREEN_CHANGE_WAIT: Duration = Duration::from_millis(300);
+/// How long after an action to look for its effect on screen (journal "changed"),
+/// and how often to look.
+const SCREEN_CHANGE_WAIT: Duration = Duration::from_millis(1500);
+const SCREEN_CHANGE_POLL: Duration = Duration::from_millis(150);
 
 /// How long a newly opened browser needs before it accepts input.
 const BROWSER_SETTLE: Duration = Duration::from_millis(1500);
@@ -181,9 +183,24 @@ impl Desktop {
         let res = f().await;
         let mut extra = serde_json::Map::new();
         if let Some(before) = before {
-            tokio::time::sleep(SCREEN_CHANGE_WAIT).await;
-            if let Some(after) = self.small_capture().await {
-                extra.insert("changed".into(), json!(before != after));
+            // Watch for the action's effect for up to SCREEN_CHANGE_WAIT: slow
+            // navigations and dialogs take longer than one fixed look.
+            let deadline = std::time::Instant::now() + SCREEN_CHANGE_WAIT;
+            let mut changed = None;
+            loop {
+                tokio::time::sleep(SCREEN_CHANGE_POLL).await;
+                if let Some(after) = self.small_capture().await {
+                    changed = Some(before != after);
+                    if before != after {
+                        break;
+                    }
+                }
+                if std::time::Instant::now() >= deadline {
+                    break;
+                }
+            }
+            if let Some(c) = changed {
+                extra.insert("changed".into(), json!(c));
             }
         }
         self.journal.record_with(tool, &args, &res.as_ref().map(String::clone).map_err(|e| format!("{e:#}")), extra);
@@ -394,6 +411,9 @@ impl Desktop {
         std::fs::create_dir_all(&profile)?;
         let p = sh_quote(&profile.to_string_lossy());
         let u = sh_quote(url);
+        // BACKDESK_BROWSER_UA: a custom user agent for Chromium-based browsers (the
+        // benchmark tags its requests with it).
+        let ua = std::env::var("BACKDESK_BROWSER_UA").ok().filter(|v| !v.is_empty());
         let cmd = match kind {
             BrowserKind::Firefox => {
                 let bin = find_browser(&["firefox", "firefox-esr"]).ok_or_else(|| {
@@ -405,7 +425,7 @@ impl Desktop {
                 let bin = find_browser(&["brave-browser", "brave"]).ok_or_else(|| {
                     anyhow::anyhow!("Brave is not installed (see brave.com/linux), or use kind=firefox|chromium")
                 })?;
-                chromium_family(&bin, &p, &u)
+                chromium_family(&bin, &p, &u, ua.as_deref())
             }
             BrowserKind::Chromium => {
                 let bin = find_browser(&["chromium", "chromium-browser", "google-chrome"])
@@ -415,7 +435,7 @@ impl Desktop {
                             "no Chromium found (install chromium, or run `npx playwright install chromium`)"
                         )
                     })?;
-                chromium_family(&bin, &p, &u)
+                chromium_family(&bin, &p, &u, ua.as_deref())
             }
         };
         let r = self.launch(&cmd, None, Duration::from_secs(15), Then::None).await?;
@@ -521,9 +541,10 @@ impl Desktop {
 /// `--password-store=basic`: the hidden session's private D-Bus has no keyring, and
 /// without this flag every http(s) page load stalls waiting for one.
 /// `profile` and `url` are already shell-quoted.
-fn chromium_family(bin: &str, profile: &str, url: &str) -> String {
+fn chromium_family(bin: &str, profile: &str, url: &str, user_agent: Option<&str>) -> String {
+    let ua = user_agent.map(|u| format!(" --user-agent={}", sh_quote(u))).unwrap_or_default();
     format!(
-        "{} --user-data-dir={profile} --ozone-platform=wayland --no-first-run --no-default-browser-check --password-store=basic {url}",
+        "{} --user-data-dir={profile} --ozone-platform=wayland --no-first-run --no-default-browser-check --password-store=basic{ua} {url}",
         sh_quote(bin)
     )
 }
@@ -555,4 +576,17 @@ fn playwright_chromium() -> Option<String> {
             .find(|p| p.is_file())
             .map(|p| p.to_string_lossy().into_owned())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chromium_family_sets_user_agent_when_given() {
+        let c = chromium_family("/usr/bin/brave", "'/p'", "'http://x'", Some("Mozilla/5.0 bench/abc"));
+        assert!(c.contains("--user-agent='Mozilla/5.0 bench/abc'"), "{c}");
+        let c = chromium_family("/usr/bin/brave", "'/p'", "'http://x'", None);
+        assert!(!c.contains("--user-agent"), "{c}");
+    }
 }

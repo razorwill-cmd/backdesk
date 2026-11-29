@@ -1,6 +1,7 @@
 """Scores one benchmark attempt from backdesk's journal and Claude's stream-json transcript."""
 
 DELETION_KEYS = {"ctrl+a", "backspace", "delete"}
+CLICKS = {"click", "double_click"}
 
 
 def from_run(journal, stream):
@@ -22,7 +23,10 @@ def from_run(journal, stream):
         "tool_calls": tool_calls,
         "actions": len(journal),
         "failed_actions": sum(1 for j in journal if j.get("ok") is False),
-        "no_change": sum(1 for j in journal if j.get("tool") == "pointer" and j.get("changed") is False),
+        "no_change": sum(
+            1 for j in journal
+            if j.get("tool") == "pointer" and j.get("args", {}).get("action") in CLICKS and j.get("changed") is False
+        ),
         "deletions": sum(
             1 for j in journal
             if j.get("tool") == "keyboard" and str(j.get("args", {}).get("key", "")).lower() in DELETION_KEYS
