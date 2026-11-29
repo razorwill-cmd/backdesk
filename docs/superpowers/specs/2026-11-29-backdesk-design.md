@@ -82,7 +82,7 @@ Machine: Pop!_OS 26.04 (Debian/Ubuntu family), COSMIC desktop, Rust 1.100.
 - The MCP server stops the desktop on exit only if it started it. A desktop started by
   `backdesk start` lives until `backdesk stop` / `desktop_stop`. Read-only mode
   therefore makes sense: it observes a desktop someone else is driving.
-- Each session lives in its own runtime dir `$XDG_RUNTIME_DIR/backdesk/<pid>/` holding
+- The session lives in `$XDG_RUNTIME_DIR/backdesk/` holding
   the generated Sway config, the IPC socket (`SWAYSOCK` set explicitly), and logs.
 - The Wayland socket Sway picks (`wayland-N`) is discovered by diffing the runtime dir
   before/after launch, as in the probe.
@@ -154,7 +154,7 @@ like hypruse's `--then`, to save round trips.
 - `BACKDESK_READONLY=1` exposes only observe tools.
 - Journal: every action appended as JSON lines to the session dir (and optionally a
   persistent file) so the user can see what Claude did.
-- Emergency stop: `backdesk stop` CLI subcommand signals running servers to shut down.
+- Emergency stop: `backdesk stop` stops the desktop and leaves a "halted" marker; servers refuse to act (and don't auto-restart) until an explicit start. A crash, by contrast, auto-restarts.
 - Browser isolation: a `launch` helper for Firefox/Chromium always passes a fresh
   temporary profile and `--new-instance`/`--user-data-dir` so it can't attach to the
   user's browser.
