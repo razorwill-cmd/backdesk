@@ -40,7 +40,8 @@ pub struct DesktopState {
     pub windows: Vec<Window>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum WaitEvent {
     WindowNew,
     WindowClose,
@@ -165,61 +166,85 @@ impl Sway {
     }
 }
 
-/// Waits for a window event, optionally only for windows whose app_id or title
-/// contains `matching` (case-insensitive). Ok(None) on timeout.
+/// A live subscription to window events. Subscribe before causing the event (e.g.
+/// before launching an app) so it can't be missed.
+pub struct WindowEvents {
+    ipc: Ipc,
+    info: SessionInfo,
+}
+
+pub async fn subscribe(info: &SessionInfo) -> anyhow::Result<WindowEvents> {
+    let mut ipc = Ipc::connect(&info.env.swaysock).await?;
+    let ok: serde_json::Value = ipc.request(SUBSCRIBE, r#"["window"]"#).await?;
+    if ok["success"] != true {
+        bail!("sway refused the event subscription");
+    }
+    Ok(WindowEvents { ipc, info: info.clone() })
+}
+
+impl WindowEvents {
+    /// The next matching event's window, or Ok(None) on timeout. `matching` is a
+    /// case-insensitive substring of the app_id or title.
+    pub async fn wait(
+        mut self,
+        ev: WaitEvent,
+        matching: Option<&str>,
+        timeout: Duration,
+    ) -> anyhow::Result<Option<Window>> {
+        let want = match ev {
+            WaitEvent::WindowNew => WindowChange::New,
+            WaitEvent::WindowClose => WindowChange::Close,
+            WaitEvent::WindowTitle => WindowChange::Title,
+            WaitEvent::WindowFocus => WindowChange::Focus,
+        };
+        let needle = matching.map(str::to_lowercase);
+        let ipc = &mut self.ipc;
+        let fut = async {
+            loop {
+                let (kind, body) = ipc.recv().await?;
+                if kind & 0x8000_0000 == 0 {
+                    continue;
+                }
+                let Ok(e) = serde_json::from_slice::<WindowEvent>(&body) else {
+                    continue;
+                };
+                if e.change != want {
+                    continue;
+                }
+                let w = to_window(&e.container, "");
+                let hit = needle.as_deref().is_none_or(|n| {
+                    [&w.app_id, &w.title]
+                        .iter()
+                        .any(|f| f.as_deref().is_some_and(|s| s.to_lowercase().contains(n)))
+                });
+                if hit {
+                    return anyhow::Ok(w);
+                }
+            }
+        };
+        let Ok(found) = tokio::time::timeout(timeout, fut).await else {
+            return Ok(None);
+        };
+        let mut w = found?;
+        // Fill in the workspace when the window still exists.
+        if let Ok(sway) = Sway::connect(&self.info).await
+            && let Ok(state) = sway.state().await
+            && let Some(cur) = state.windows.into_iter().find(|x| x.id == w.id)
+        {
+            w = cur;
+        }
+        Ok(Some(w))
+    }
+}
+
+/// Subscribes and waits for one window event (see [`WindowEvents::wait`]).
 pub async fn wait_for(
     info: &SessionInfo,
     ev: WaitEvent,
     matching: Option<&str>,
     timeout: Duration,
 ) -> anyhow::Result<Option<Window>> {
-    let want = match ev {
-        WaitEvent::WindowNew => WindowChange::New,
-        WaitEvent::WindowClose => WindowChange::Close,
-        WaitEvent::WindowTitle => WindowChange::Title,
-        WaitEvent::WindowFocus => WindowChange::Focus,
-    };
-    let needle = matching.map(str::to_lowercase);
-    let mut ipc = Ipc::connect(&info.env.swaysock).await?;
-    let ok: serde_json::Value = ipc.request(SUBSCRIBE, r#"["window"]"#).await?;
-    if ok["success"] != true {
-        bail!("sway refused the event subscription");
-    }
-    let fut = async {
-        loop {
-            let (kind, body) = ipc.recv().await?;
-            if kind & 0x8000_0000 == 0 {
-                continue;
-            }
-            let Ok(e) = serde_json::from_slice::<WindowEvent>(&body) else {
-                continue;
-            };
-            if e.change != want {
-                continue;
-            }
-            let w = to_window(&e.container, "");
-            let hit = needle.as_deref().is_none_or(|n| {
-                [&w.app_id, &w.title]
-                    .iter()
-                    .any(|f| f.as_deref().is_some_and(|s| s.to_lowercase().contains(n)))
-            });
-            if hit {
-                return anyhow::Ok(w);
-            }
-        }
-    };
-    let Ok(found) = tokio::time::timeout(timeout, fut).await else {
-        return Ok(None);
-    };
-    let mut w = found?;
-    // Fill in the workspace when the window still exists.
-    if let Ok(sway) = Sway::connect(info).await
-        && let Ok(state) = sway.state().await
-        && let Some(cur) = state.windows.into_iter().find(|x| x.id == w.id)
-    {
-        w = cur;
-    }
-    Ok(Some(w))
+    subscribe(info).await?.wait(ev, matching, timeout).await
 }
 
 #[cfg(test)]
