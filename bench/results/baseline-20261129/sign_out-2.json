@@ -1,0 +1,19 @@
+{
+  "task": "sign_out",
+  "run": 2,
+  "marker": "2fe3d38",
+  "success": true,
+  "infra_error": null,
+  "timed_out": false,
+  "wall_seconds": 26.3,
+  "model": "claude-opus-5-5",
+  "mistakes": 0,
+  "seconds": 15.072,
+  "tool_calls": 10,
+  "actions": 10,
+  "failed_actions": 0,
+  "no_change": 0,
+  "deletions": 0,
+  "cost_usd": 0.1400882,
+  "final_text": "DONE\n\nI signed in as claude-test@example.com, which opened the dashboard greeting \"Welcome, Claude (test)\". Then I signed out from the user menu, and the app went back to the public landing page with \"Sign in\" and \"Create account\" buttons. When the browser offered to save the password, I chose \"No thanks.\"\n\nOne small thing: the browser tab is titled \"Dashboard \u00b7 Learning with AI\" on the signed-out landing page too."
+}

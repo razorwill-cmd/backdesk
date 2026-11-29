@@ -1,0 +1,19 @@
+{
+  "task": "invite_roundtrip",
+  "run": 1,
+  "marker": "16db8ba",
+  "success": true,
+  "infra_error": null,
+  "timed_out": false,
+  "wall_seconds": 35.3,
+  "model": "claude-opus-5-5",
+  "mistakes": 0,
+  "seconds": 23.443,
+  "tool_calls": 15,
+  "actions": 15,
+  "failed_actions": 0,
+  "no_change": 0,
+  "deletions": 0,
+  "cost_usd": 0.28368879999999996,
+  "final_text": "DONE\n\nI signed in as claude-test@example.com, opened the Admin page and made an invite link with the note \"bench-16db8ba\". It showed up in the Invites list as \"Open until Dec 6\". Then I deleted it and accepted the confirmation prompt. It's no longer in the list; only the earlier \"Claude test account (backdesk)\" invite is left.\n\nWhen the link was made, the app copied it to the hidden desktop's clipboard. The link no longer works now that it's deleted."
+}

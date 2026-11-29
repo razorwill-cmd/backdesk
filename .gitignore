@@ -1,4 +1,5 @@
 /target
 /.superpowers
-/bench/results/
+/bench/results/*
+!/bench/results/baseline-20261129/
 __pycache__/

@@ -1,0 +1,19 @@
+{
+  "task": "sign_out",
+  "run": 3,
+  "marker": "3b1f86f",
+  "success": true,
+  "infra_error": null,
+  "timed_out": false,
+  "wall_seconds": 24.4,
+  "model": "claude-opus-5-5",
+  "mistakes": 0,
+  "seconds": 14.45,
+  "tool_calls": 10,
+  "actions": 10,
+  "failed_actions": 0,
+  "no_change": 0,
+  "deletions": 0,
+  "cost_usd": 0.15207240000000002,
+  "final_text": "DONE\n\nI signed in as claude-test@example.com, and the dashboard showed \"Welcome, Claude (test)\". Then I chose \"Sign out\" from the user menu, and the app went back to the public landing page, which shows \"Sign in\" and \"Create account\" again. When the browser offered to save the password, I chose \"No thanks\"."
+}

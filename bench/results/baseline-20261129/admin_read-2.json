@@ -1,0 +1,19 @@
+{
+  "task": "admin_read",
+  "run": 2,
+  "marker": "2e37188",
+  "success": true,
+  "infra_error": null,
+  "timed_out": false,
+  "wall_seconds": 24.8,
+  "model": "claude-opus-5-5",
+  "mistakes": 0,
+  "seconds": 14.523,
+  "tool_calls": 10,
+  "actions": 10,
+  "failed_actions": 0,
+  "no_change": 0,
+  "deletions": 0,
+  "cost_usd": 0.1542866,
+  "final_text": "DONE 1\n\nThe Admin page lists one invite link: \"Claude test account (backdesk)\". Claude (test) has already used it, on Nov 29."
+}

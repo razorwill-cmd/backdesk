@@ -1,0 +1,19 @@
+{
+  "task": "chain",
+  "run": 2,
+  "marker": "2f6ae50",
+  "success": true,
+  "infra_error": null,
+  "timed_out": false,
+  "wall_seconds": 37.9,
+  "model": "claude-opus-5-5",
+  "mistakes": 0,
+  "seconds": 26.879,
+  "tool_calls": 19,
+  "actions": 19,
+  "failed_actions": 0,
+  "no_change": 0,
+  "deletions": 0,
+  "cost_usd": 0.32570640000000006,
+  "final_text": "DONE\n\nI signed in as claude-test@example.com and created a note titled \"bench note 2f6ae50\" with the text \"chain\". It now shows in the Notes list. I then set the theme to Dark in Settings and signed out; the app is back on the public home page and still uses the dark theme.\n\nWhen Brave offered to save the password after sign-in, I clicked \"No thanks\"."
+}

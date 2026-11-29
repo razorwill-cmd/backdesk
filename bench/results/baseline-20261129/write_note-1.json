@@ -1,0 +1,19 @@
+{
+  "task": "write_note",
+  "run": 1,
+  "marker": "1f3fe57",
+  "success": true,
+  "infra_error": null,
+  "timed_out": false,
+  "wall_seconds": 29.9,
+  "model": "claude-opus-5-5",
+  "mistakes": 0,
+  "seconds": 19.174,
+  "tool_calls": 14,
+  "actions": 14,
+  "failed_actions": 0,
+  "no_change": 0,
+  "deletions": 0,
+  "cost_usd": 0.21898700000000001,
+  "final_text": "DONE\n\nI signed in as claude-test@example.com and created a note in Notes titled \"bench note 1f3fe57\" with the text \"written by the benchmark\". It now shows in the notes list, dated 11/29/2026.\n\nBrave asked to save the password after sign-in, and I clicked \"No thanks\"."
+}

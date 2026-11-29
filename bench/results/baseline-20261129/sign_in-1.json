@@ -1,0 +1,19 @@
+{
+  "task": "sign_in",
+  "run": 1,
+  "marker": "1e28ab5",
+  "success": true,
+  "infra_error": null,
+  "timed_out": false,
+  "wall_seconds": 20.0,
+  "model": "claude-opus-5-5",
+  "mistakes": 0,
+  "seconds": 8.849,
+  "tool_calls": 7,
+  "actions": 7,
+  "failed_actions": 0,
+  "no_change": 0,
+  "deletions": 0,
+  "cost_usd": 0.1362518,
+  "final_text": "DONE\n\nI'm signed in as claude-test@example.com. The app loaded the dashboard, which says \"Welcome, Claude (test).\" with \"Claude (test)\" in the top-right corner. Brave then offered to save the password; I didn't answer it. It's a throwaway browser profile, so nothing is kept either way."
+}
