@@ -34,14 +34,19 @@ const ALLOW: &[&str] = &[
     "XDG_STATE_HOME",
 ];
 
+/// Just the allow-listed variables from `parent`.
+pub fn allowlisted(parent: &HashMap<String, String>) -> HashMap<String, String> {
+    ALLOW
+        .iter()
+        .filter_map(|k| parent.get(*k).map(|v| (k.to_string(), v.clone())))
+        .collect()
+}
+
 pub fn build_child_env(
     parent: &HashMap<String, String>,
     s: &SessionEnv,
 ) -> HashMap<String, String> {
-    let mut env: HashMap<String, String> = ALLOW
-        .iter()
-        .filter_map(|k| parent.get(*k).map(|v| (k.to_string(), v.clone())))
-        .collect();
+    let mut env = allowlisted(parent);
     env.insert("WAYLAND_DISPLAY".into(), s.wayland_display.clone());
     env.insert("SWAYSOCK".into(), s.swaysock.to_string_lossy().into_owned());
     env.insert("DBUS_SESSION_BUS_ADDRESS".into(), s.dbus_address.clone());
