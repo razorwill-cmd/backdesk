@@ -17,6 +17,7 @@ impl TestDir {
         unsafe {
             std::env::set_var("BACKDESK_RUNTIME_DIR", dir.path());
             std::env::set_var("BACKDESK_BIN", env!("CARGO_BIN_EXE_backdesk"));
+            std::env::set_var("BACKDESK_PROFILE_DIR", dir.path().join("profiles"));
         }
         TestDir { dir }
     }

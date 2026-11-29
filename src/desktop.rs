@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use crate::capture::{self, Shot};
 use crate::input::{self, Button};
 use crate::journal::Journal;
+pub use crate::session::profile_root;
 use crate::session::{self, SessionInfo};
 use crate::sway::{self, DesktopState, Rect, Sway, WaitEvent, Window};
 
@@ -27,7 +28,7 @@ impl std::fmt::Display for DesktopError {
             DesktopError::Refused(why) => write!(f, "refused: {why}"),
             DesktopError::Halted => write!(
                 f,
-                "the hidden desktop was stopped by user — run `backdesk start` or desktop_control start"
+                "the hidden desktop was stopped by user (emergency stop) — ask the user to run `backdesk start`"
             ),
         }
     }
@@ -67,6 +68,9 @@ pub struct Desktop {
     size: (u32, u32),
     owns: AtomicBool,
     journal: Journal,
+    /// Set when the current halt came from this Desktop's own stop(); only then may
+    /// its start() lift it. The user's emergency stop is theirs to lift.
+    self_halted: AtomicBool,
     /// Set when this Desktop replaced a crashed session; reported once.
     notice: Mutex<Option<String>>,
 }
@@ -104,6 +108,7 @@ impl Desktop {
             owns: AtomicBool::new(false),
             journal: Journal::open(&dir),
             notice: Mutex::new(None),
+            self_halted: AtomicBool::new(false),
         })
     }
 
@@ -193,15 +198,23 @@ impl Desktop {
     ) -> anyhow::Result<Shot> {
         let (info, sway) = self.sway().await?;
         let region = match window_id {
-            Some(id) => Some(
-                sway.state()
-                    .await?
+            Some(id) => {
+                let state = sway.state().await?;
+                let w = state
                     .windows
-                    .into_iter()
+                    .iter()
                     .find(|w| w.id == id)
-                    .ok_or_else(|| anyhow::anyhow!("no window with id {id}"))?
-                    .rect,
-            ),
+                    .ok_or_else(|| anyhow::anyhow!("no window with id {id}"))?;
+                if w.workspace != state.focused_workspace {
+                    anyhow::bail!(
+                        "window {id} is on workspace {}, which is not visible (workspace {} is); \
+                         focus it first with the window tool",
+                        w.workspace,
+                        state.focused_workspace
+                    );
+                }
+                Some(w.rect)
+            }
             None => region,
         };
         capture::screenshot(&info, region, scale).await
@@ -339,7 +352,7 @@ impl Desktop {
         let n = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_millis();
-        let profile = session::session_dir().join("profiles").join(format!("{n}"));
+        let profile = profile_root().join(format!("{n}"));
         std::fs::create_dir_all(&profile)?;
         let p = sh_quote(&profile.to_string_lossy());
         let u = sh_quote(url);
@@ -420,6 +433,10 @@ impl Desktop {
     /// Explicit start: clears an emergency stop.
     pub async fn start(&self) -> anyhow::Result<SessionInfo> {
         self.ensure_writable()?;
+        if session::halted() && !self.self_halted.load(Ordering::SeqCst) {
+            return Err(DesktopError::Halted.into());
+        }
+        self.self_halted.store(false, Ordering::SeqCst);
         let info = session::start(self.size, &self.owner).await?;
         if info.started_by == self.owner {
             self.owns.store(true, Ordering::SeqCst);
@@ -433,6 +450,7 @@ impl Desktop {
         self.ensure_writable()?;
         self.owns.store(false, Ordering::SeqCst);
         let was = session::stop().await?;
+        self.self_halted.store(true, Ordering::SeqCst);
         self.journal.record("desktop_control", &json!({"action": "stop"}), &Ok(String::new()));
         Ok(was)
     }

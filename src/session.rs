@@ -103,17 +103,78 @@ pub fn has_record() -> bool {
     info_path().exists()
 }
 
-/// The live session, if any. A dead one is cleaned up and yields None.
+/// The live session, if any. A dead one (its unit no longer active) is cleaned up
+/// and yields None. A session whose unit is active but whose Sway doesn't answer is
+/// an error, not "dead": it may just be slow, and stopping it would kill the
+/// user's running apps.
 pub async fn attach() -> anyhow::Result<Option<SessionInfo>> {
     let Some(info) = read_info() else {
         return Ok(None);
     };
-    if unit_active(&info.unit).await && ipc_alive(&info.env.swaysock).await {
+    if check(&info).await? {
         return Ok(Some(info));
     }
+    // Dead: clean up under the lock, and only if the record still names this unit.
+    let _lock = lock().await?;
+    if read_info().is_some_and(|cur| cur.unit == info.unit) && !unit_active(&info.unit).await {
+        cleanup_dead(&info).await;
+    }
+    Ok(None)
+}
+
+/// attach() for callers already holding the lock.
+async fn attach_locked() -> anyhow::Result<Option<SessionInfo>> {
+    let Some(info) = read_info() else {
+        return Ok(None);
+    };
+    if check(&info).await? {
+        return Ok(Some(info));
+    }
+    cleanup_dead(&info).await;
+    Ok(None)
+}
+
+/// Ok(true) live, Ok(false) dead, Err if running but unresponsive.
+async fn check(info: &SessionInfo) -> anyhow::Result<bool> {
+    if !unit_active(&info.unit).await {
+        return Ok(false);
+    }
+    if ipc_alive(&info.env.swaysock).await {
+        return Ok(true);
+    }
+    // Unit active: give a busy Sway a second chance before giving up.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    if ipc_alive(&info.env.swaysock).await {
+        return Ok(true);
+    }
+    if !unit_active(&info.unit).await {
+        return Ok(false);
+    }
+    bail!("the hidden desktop is running but not responding; try again in a moment (or `backdesk stop`)")
+}
+
+async fn cleanup_dead(info: &SessionInfo) {
     let _ = systemctl(&["stop", &info.unit]).await;
     let _ = fs::remove_file(info_path());
-    Ok(None)
+    clear_profiles();
+}
+
+/// Where throwaway browser profiles go: on disk, not in the XDG_RUNTIME_DIR tmpfs
+/// (browser caches would fill it and break the user's real session).
+pub fn profile_root() -> PathBuf {
+    if let Some(p) = std::env::var_os("BACKDESK_PROFILE_DIR") {
+        return PathBuf::from(p);
+    }
+    let cache = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    cache.join("backdesk").join("profiles")
+}
+
+/// Removes all browser profiles (they belong to the session that is ending).
+fn clear_profiles() {
+    let _ = fs::remove_dir_all(profile_root());
 }
 
 /// Exclusive lock on the session dir, held while starting or stopping.
@@ -132,7 +193,7 @@ async fn lock() -> anyhow::Result<File> {
 pub async fn start(size: (u32, u32), started_by: &str) -> anyhow::Result<SessionInfo> {
     let _lock = lock().await?;
     let _ = fs::remove_file(halt_path());
-    if let Some(info) = attach().await? {
+    if let Some(info) = attach_locked().await? {
         return Ok(info);
     }
     launch(size, started_by).await
@@ -146,6 +207,7 @@ async fn launch(size: (u32, u32), started_by: &str) -> anyhow::Result<SessionInf
     let bus = dir.join("bus");
     let _ = fs::remove_file(&sock);
     let _ = fs::remove_file(&bus);
+    clear_profiles(); // stale ones from a session that died
     fs::write(&conf, sway_config(size))?;
 
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.subsec_nanos();
@@ -345,6 +407,7 @@ async fn stop_unlocked() -> anyhow::Result<bool> {
     let was_running = unit_active(&info.unit).await;
     let _ = systemctl(&["stop", &info.unit]).await;
     let _ = fs::remove_file(info_path());
+    clear_profiles();
     Ok(was_running)
 }
 

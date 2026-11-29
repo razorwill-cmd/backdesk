@@ -36,7 +36,10 @@ or `kind: firefox` / `kind: chromium` (Chromium, Google Chrome, or Playwright's
   your screen, and notifications and portal dialogs don't reach your desktop.
 - **Shared:** your home folder and files, so Claude works on your real code.
 - **Not available inside:** the password keyring / secret service (saved logins).
-- Browsers opened with the `browser` tool always get a fresh throwaway profile.
+- Browsers opened with the `browser` tool always get a fresh throwaway profile
+  (in `~/.cache/backdesk/profiles`, deleted when the desktop stops).
+- Mouse input comes from a virtual pointer owned by a small helper
+  (`backdesk pointer-agent`) that runs inside the hidden desktop.
 
 ## Using it
 
@@ -66,8 +69,9 @@ go through `launch`, `browser` or `backdesk run`.
 ## Safety
 
 - `backdesk stop` is the emergency stop. It stops the hidden desktop, and it stays
-  stopped (tools refuse with "stopped by user") until `backdesk start` or the
-  `desktop_control start` tool. A crash, by contrast, is restarted on the next call.
+  stopped (tools refuse with "stopped by user") until **you** run `backdesk start`;
+  Claude's `desktop_control start` can't lift it. A crash, by contrast, is restarted
+  on the next call, and Claude is told the desktop came back empty.
 - `BACKDESK_READONLY=1`: only `desktop`, `screenshot`, `zoom` and `wait_for` exist.
 - Every action is logged to `$XDG_RUNTIME_DIR/backdesk/journal.jsonl`
   (and to `BACKDESK_JOURNAL` if set). `backdesk journal` shows it.
@@ -83,6 +87,7 @@ go through `launch`, `browser` or `backdesk run`.
 | `BACKDESK_CLIPBOARD` | off | Enable the clipboard tool |
 | `BACKDESK_JOURNAL` | – | Extra persistent journal file |
 | `BACKDESK_RUNTIME_DIR` | `$XDG_RUNTIME_DIR/backdesk` | Session directory |
+| `BACKDESK_PROFILE_DIR` | `~/.cache/backdesk/profiles` | Throwaway browser profiles |
 | `BACKDESK_LOG` | – | Log filter for the MCP server (stderr), e.g. `debug` |
 
 ## Development

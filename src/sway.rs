@@ -87,15 +87,21 @@ fn con(id: i64) -> String {
     format!("[con_id={id}]")
 }
 
+/// A workspace name as a quoted Sway argument.
+fn ws_arg(ws: &str) -> String {
+    format!("\"{}\"", ws.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
 pub struct Sway {
     sock: PathBuf,
+    info: SessionInfo,
 }
 
 impl Sway {
     pub async fn connect(info: &SessionInfo) -> anyhow::Result<Sway> {
         let sock = info.env.swaysock.clone();
         Ipc::connect(&sock).await?; // fail early if the session is gone
-        Ok(Sway { sock })
+        Ok(Sway { sock, info: info.clone() })
     }
 
     async fn ipc(&self) -> anyhow::Result<Ipc> {
@@ -140,17 +146,29 @@ impl Sway {
         }
     }
 
+    /// Runs `cmd` with `sh -c` inside the session (its env and cgroup), after
+    /// switching to `workspace`. Not via Sway's `exec`: Sway would split the command
+    /// at `,` and `;` before the shell ever saw it.
     pub async fn launch(&self, cmd: &str, workspace: Option<&str>) -> anyhow::Result<()> {
-        match workspace {
-            Some(ws) => self.command(&format!("workspace {ws}; exec {cmd}")).await,
-            None => self.command(&format!("exec {cmd}")).await,
+        if let Some(ws) = workspace {
+            self.workspace(ws).await?;
         }
+        let mut child = crate::session::child_command(&self.info, "sh", &["-c".into(), cmd.into()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .process_group(0)
+            .spawn()?;
+        tokio::spawn(async move {
+            let _ = child.wait().await;
+        });
+        Ok(())
     }
     pub async fn focus(&self, id: i64) -> anyhow::Result<()> {
         self.command(&format!("{} focus", con(id))).await
     }
     pub async fn move_to_workspace(&self, id: i64, ws: &str) -> anyhow::Result<()> {
-        self.command(&format!("{} move container to workspace {ws}", con(id))).await
+        self.command(&format!("{} move container to workspace {}", con(id), ws_arg(ws))).await
     }
     pub async fn close(&self, id: i64) -> anyhow::Result<()> {
         self.command(&format!("{} kill", con(id))).await
@@ -162,7 +180,7 @@ impl Sway {
         self.command(&format!("{} floating toggle", con(id))).await
     }
     pub async fn workspace(&self, ws: &str) -> anyhow::Result<()> {
-        self.command(&format!("workspace {ws}")).await
+        self.command(&format!("workspace {}", ws_arg(ws))).await
     }
 }
 

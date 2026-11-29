@@ -337,7 +337,7 @@ impl BackdeskServer {
         })
     }
 
-    #[tool(description = "Start, stop (stays stopped until start), or reset (fresh empty desktop) the hidden desktop.")]
+    #[tool(description = "Start, stop (stays stopped until start), or reset (fresh empty desktop) the hidden desktop. If the user stopped it, only the user can start it again.")]
     async fn desktop_control(&self, Parameters(a): Parameters<ControlArgs>) -> ToolResult {
         let r = match a.action {
             ControlAction::Start => self.desktop.start().await.map(|i| format!("running ({})", i.unit)),
