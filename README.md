@@ -7,6 +7,11 @@ see it and drive it: screenshots, mouse, keyboard, launching apps, managing
 windows, and waiting for windows to appear. You keep working on your real desktop; nothing
 Claude does shows up there.
 
+The goal is a new way for Claude to operate a desktop: **faster and with fewer
+mistakes** than the usual screenshot-click-screenshot loop. Every change is measured
+with the [benchmark](bench/README.md) against a recorded
+[baseline](bench/BASELINE.md). See the [roadmap](#roadmap).
+
 Inspired by [hypruse](https://github.com/IlyasKhallouki/hypruse) by Ilyas
 Khallouki (MIT), which does this for Hyprland.
 
@@ -15,7 +20,7 @@ Khallouki (MIT), which does this for Hyprland.
 ```sh
 sudo apt install sway grim wl-clipboard foot   # runtime dependencies
 cargo install --path .
-backdesk doctor                                        # checks everything, incl. a test desktop
+backdesk doctor                                 # checks everything, incl. a test desktop
 claude mcp add -s user backdesk -- ~/.cargo/bin/backdesk
 ```
 
@@ -69,10 +74,15 @@ go through `launch`, `browser` or `backdesk run`.
 
 ## Secrets
 
-Claude can type a password without ever seeing it. Put it in
-`~/.config/backdesk/secrets/<name>` (one line, `chmod 600`) and Claude types it with
-`keyboard {secret: "<name>"}` (CLI: `backdesk keyboard secret <name>`). Only the name
-appears in tool results and the journal.
+Claude can type a password it is never told. Put it in
+`~/.config/backdesk/secrets/<name>` (one line, `chmod 600`; backdesk refuses files
+others can read) and Claude types it with `keyboard {secret: "<name>"}`
+(CLI: `backdesk keyboard secret <name>`). The value never appears in prompts, tool
+text or the journal — only the name does.
+
+Limits: if a secret is typed into a field that shows its text (not a password field),
+a later screenshot shows it; and Claude could still read the file through `launch` or
+a shell. Treat it as keeping passwords out of transcripts, not as a vault.
 
 ## Safety
 
@@ -96,13 +106,40 @@ appears in tool results and the journal.
 | `BACKDESK_JOURNAL` | – | Extra persistent journal file |
 | `BACKDESK_RUNTIME_DIR` | `$XDG_RUNTIME_DIR/backdesk` | Session directory |
 | `BACKDESK_PROFILE_DIR` | `~/.cache/backdesk/profiles` | Throwaway browser profiles |
+| `BACKDESK_SECRETS_DIR` | `~/.config/backdesk/secrets` | Where named secrets live |
+| `BACKDESK_JOURNAL_SCREEN` | off | Journal records whether each pointer/keyboard action changed the screen (used by the benchmark) |
+| `BACKDESK_BROWSER_UA` | – | Custom user agent for Chromium-based browsers (the benchmark tags its requests) |
 | `BACKDESK_LOG` | – | Log filter for the MCP server (stderr), e.g. `debug` |
+
+## Benchmark
+
+`bench/` runs fresh Claude agents on everyday tasks in a real web app through
+backdesk and scores time, tool calls, mistakes and success. See
+[bench/README.md](bench/README.md); the current numbers are in
+[bench/BASELINE.md](bench/BASELINE.md).
+
+## Roadmap
+
+Ordered by expected gain, each measured against the baseline:
+
+1. **Browser page reading** — clickable elements with exact screen positions,
+   page text/HTML, console errors, and running JavaScript (logged; off in read-only).
+2. **Settle detection** — report when the screen stops changing (and what flashed by)
+   instead of fixed waits.
+3. **Macros with stop conditions** — several actions in one call, stopping early on a
+   dialog or error.
+4. **Changed-region crops** — smaller images after each action.
+5. **Recipes** — reuse action sequences that worked.
+6. **Desktop-app element trees** through the accessibility service.
+
+Also planned: `backdesk watch`, a live view of the hidden desktop for you.
 
 ## Development
 
 ```sh
 cargo test -- --test-threads=1    # integration tests start real headless Sway sessions
 cargo clippy --all-targets -- -D warnings
+python3 -m unittest bench.test_checks bench.test_metrics bench.test_tasks
 ```
 
 ## License
