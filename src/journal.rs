@@ -27,12 +27,26 @@ impl Journal {
 
     /// Appends one line. Journal write failures never fail the action itself.
     pub fn record(&self, tool: &str, args: &serde_json::Value, outcome: &Result<String, String>) {
+        self.record_with(tool, args, outcome, serde_json::Map::new());
+    }
+
+    /// Like [`Journal::record`], with extra top-level fields (e.g. "changed").
+    pub fn record_with(
+        &self,
+        tool: &str,
+        args: &serde_json::Value,
+        outcome: &Result<String, String>,
+        extra: serde_json::Map<String, serde_json::Value>,
+    ) {
         let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
         let (ok, detail) = match outcome {
             Ok(m) => (true, m.as_str()),
             Err(e) => (false, e.as_str()),
         };
-        let line = json!({"ts": ts, "tool": tool, "args": args, "ok": ok, "detail": detail});
+        let mut line = json!({"ts": ts, "tool": tool, "args": args, "ok": ok, "detail": detail});
+        if let Some(obj) = line.as_object_mut() {
+            obj.extend(extra);
+        }
         for p in &self.paths {
             if let Some(dir) = p.parent() {
                 let _ = std::fs::create_dir_all(dir);

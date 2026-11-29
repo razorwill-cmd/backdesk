@@ -95,3 +95,41 @@ async fn then_screenshot_returns_shot() {
     assert!(r.state.is_some() && r.shot.is_none());
     d.shutdown().await.unwrap();
 }
+
+fn last_journal_line(dir: &std::path::Path) -> serde_json::Value {
+    let j = std::fs::read_to_string(dir.join("journal.jsonl")).unwrap();
+    serde_json::from_str(j.lines().last().unwrap()).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn journal_marks_unchanged_click() {
+    let t = TestDir::new();
+    set("BACKDESK_JOURNAL_SCREEN", Some("1"));
+    let d = Desktop::new("test").await.unwrap();
+    set("BACKDESK_JOURNAL_SCREEN", None);
+    d.click(Some((5, 5)), backdesk::input::Button::Left, false, Then::None).await.unwrap();
+    assert_eq!(last_journal_line(t.path())["changed"], false);
+    d.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn journal_marks_changed_typing() {
+    let t = TestDir::new();
+    set("BACKDESK_JOURNAL_SCREEN", Some("1"));
+    let d = Desktop::new("test").await.unwrap();
+    set("BACKDESK_JOURNAL_SCREEN", None);
+    d.launch("foot -a typing", None, std::time::Duration::from_secs(5), Then::None).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    d.type_text("x", Then::None).await.unwrap();
+    assert_eq!(last_journal_line(t.path())["changed"], true);
+    d.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_change_field_by_default() {
+    let t = TestDir::new();
+    let d = Desktop::new("test").await.unwrap();
+    d.pointer_move(5, 5, Then::None).await.unwrap();
+    assert!(last_journal_line(t.path()).get("changed").is_none());
+    d.shutdown().await.unwrap();
+}

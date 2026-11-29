@@ -64,6 +64,8 @@ pub enum BrowserKind {
 pub struct Desktop {
     readonly: bool,
     clipboard: bool,
+    /// BACKDESK_JOURNAL_SCREEN: record whether each pointer/keyboard action changed the screen.
+    journal_screen: bool,
     owner: String,
     size: (u32, u32),
     owns: AtomicBool,
@@ -78,6 +80,9 @@ pub struct Desktop {
 fn flag(name: &str) -> bool {
     std::env::var(name).is_ok_and(|v| !v.is_empty() && v != "0")
 }
+
+/// How long after an action to look for its effect on screen (journal "changed").
+const SCREEN_CHANGE_WAIT: Duration = Duration::from_millis(300);
 
 /// How long a newly opened browser needs before it accepts input.
 const BROWSER_SETTLE: Duration = Duration::from_millis(1500);
@@ -105,6 +110,7 @@ impl Desktop {
         std::fs::create_dir_all(&dir)?;
         Ok(Desktop {
             readonly: flag("BACKDESK_READONLY"),
+            journal_screen: flag("BACKDESK_JOURNAL_SCREEN"),
             clipboard: flag("BACKDESK_CLIPBOARD"),
             owner: owner.to_string(),
             size: default_size(),
@@ -170,10 +176,24 @@ impl Desktop {
         F: AsyncFnOnce() -> anyhow::Result<String>,
     {
         self.ensure_writable()?;
+        let watch = self.journal_screen && matches!(tool, "pointer" | "keyboard");
+        let before = if watch { self.small_capture().await } else { None };
         let res = f().await;
-        self.journal.record(tool, &args, &res.as_ref().map(String::clone).map_err(|e| format!("{e:#}")));
+        let mut extra = serde_json::Map::new();
+        if let Some(before) = before {
+            tokio::time::sleep(SCREEN_CHANGE_WAIT).await;
+            if let Some(after) = self.small_capture().await {
+                extra.insert("changed".into(), json!(before != after));
+            }
+        }
+        self.journal.record_with(tool, &args, &res.as_ref().map(String::clone).map_err(|e| format!("{e:#}")), extra);
         let message = res?;
         self.follow_up(ActResult { message, state: None, shot: None }, then).await
+    }
+
+    /// A quarter-scale capture for change detection (None if capturing fails).
+    async fn small_capture(&self) -> Option<Vec<u8>> {
+        self.screenshot(None, None, Some(0.25)).await.ok().map(|s| s.png)
     }
 
     /// Appends what `then` asks for to an action's result.
