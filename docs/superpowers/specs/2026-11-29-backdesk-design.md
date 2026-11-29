@@ -48,8 +48,13 @@ Machine: Pop!_OS 26.04 (Debian/Ubuntu family), COSMIC desktop, Rust 1.100.
   `WLR_LIBINPUT_NO_DEVICES=1`, `WAYLAND_DISPLAY` unset); `swaymsg exec foot` opens a
   window in it; `grim` captures it (1600x1000 PNG); `wtype` types into it;
   `swaymsg -t get_tree` lists windows with geometry.
-- Known bug found in the probe: wtype drops the first character typed after it
-  connects (typed `echo`, got `cho`). Must be worked around and tested.
+- Known bug found in the probe: wtype sometimes drops the first key of an invocation
+  (~25% of invocations in a 30-run test). Measured during planning: `wtype -s 30` or
+  more (sleep before typing) gave 30/30 clean; backdesk uses `-s 60`.
+- Verified during planning: `systemd-run --user --scope` + `dbus-run-session -- sway`
+  runs bus and Sway in one unit; `systemctl --user stop <unit>` removes everything
+  including the Wayland socket. `swaymsg 'seat - cursor set X Y'` and
+  `cursor press/release button1..7` work headless (button4/5 = scroll).
 - Claude Code runs inside COSMIC with `WAYLAND_DISPLAY=wayland-1`. Every child process
   backdesk spawns must get the hidden desktop's `WAYLAND_DISPLAY` and `SWAYSOCK`
   explicitly, and must never inherit the real ones.
@@ -82,8 +87,9 @@ Machine: Pop!_OS 26.04 (Debian/Ubuntu family), COSMIC desktop, Rust 1.100.
 - The Wayland socket Sway picks (`wayland-N`) is discovered by diffing the runtime dir
   before/after launch, as in the probe.
 - Generated Sway config: one output `HEADLESS-1` at a configurable size (default
-  1600x1000 — under the 1568 px image edge Claude handles well after scaling), title
-  bars on, no bar, no idle/lock, 10 workspaces.
+  1536x960, so screenshots are under the 1568 px edge and never scaled: screenshot
+  pixels = click coordinates; corrected during planning from 1600x1000), title bars
+  on, no bar, no idle/lock, 10 workspaces.
 - On shutdown: `swaymsg exit`, then kill the process group if it lingers, then remove
   the runtime dir. Stale dirs from crashed runs are cleaned on startup.
 
