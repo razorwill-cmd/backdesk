@@ -22,7 +22,8 @@ and after each project.
 
 - **Target:** the user's running app at http://localhost:8095, test account
   `claude-test@example.com` (admin; password in `~/.config/backdesk/test-account`,
-  typed via shell so it never enters a transcript). No task may trigger AI features
+  typed with backdesk's new secret typing — `keyboard {secret: "test-account"}` —
+  so it never enters a prompt, transcript or journal; added during planning). No task may trigger AI features
   (the app bills the user's Claude API key).
 - **Tasks** (~8; each starts from a fresh hidden desktop, signed out):
   1. Sign in. ✓ window title starts with "Dashboard".
