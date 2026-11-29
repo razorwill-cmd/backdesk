@@ -1,10 +1,11 @@
+pub mod agent;
 pub mod capture;
 pub mod desktop;
 pub mod env;
 pub mod input;
 pub mod ipc;
 pub mod journal;
+pub mod keys;
 pub mod mcp;
-pub mod pointer;
 pub mod session;
 pub mod sway;

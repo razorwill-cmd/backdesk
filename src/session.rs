@@ -306,9 +306,9 @@ async fn launch(size: (u32, u32), started_by: &str) -> anyhow::Result<SessionInf
         started_by: started_by.to_string(),
         cgroup,
     };
-    if let Err(e) = start_pointer_agent(&info).await {
+    if let Err(e) = start_input_agent(&info).await {
         let _ = systemctl(&["stop", &info.unit]).await;
-        return Err(e.context("starting the pointer agent"));
+        return Err(e.context("starting the input agent"));
     }
     write_info(&info)?;
     Ok(info)
@@ -326,13 +326,13 @@ fn backdesk_bin() -> PathBuf {
     }
 }
 
-/// Starts `backdesk pointer-agent` inside the session and waits for its socket.
-async fn start_pointer_agent(info: &SessionInfo) -> anyhow::Result<()> {
+/// Starts `backdesk input-agent` inside the session and waits for its socket.
+async fn start_input_agent(info: &SessionInfo) -> anyhow::Result<()> {
     let dir = session_dir();
-    let sock = crate::pointer::socket_path(&dir);
+    let sock = crate::agent::socket_path(&dir);
     let _ = fs::remove_file(&sock);
     let args = vec![
-        "pointer-agent".to_string(),
+        "input-agent".to_string(),
         "--size".to_string(),
         format!("{}x{}", info.size.0, info.size.1),
         "--socket".to_string(),
@@ -342,18 +342,18 @@ async fn start_pointer_agent(info: &SessionInfo) -> anyhow::Result<()> {
     let mut child = child_command(info, &bin.to_string_lossy(), &args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(File::create(dir.join("pointer.log"))?)
+        .stderr(File::create(dir.join("input.log"))?)
         .process_group(0)
         .spawn()
         .with_context(|| format!("running {}", bin.display()))?;
     let deadline = Instant::now() + Duration::from_secs(5);
     while !sock.exists() {
         if let Ok(Some(st)) = child.try_wait() {
-            let log = fs::read_to_string(dir.join("pointer.log")).unwrap_or_default();
-            bail!("pointer agent exited ({st}): {}", log.trim());
+            let log = fs::read_to_string(dir.join("input.log")).unwrap_or_default();
+            bail!("input agent exited ({st}): {}", log.trim());
         }
         if Instant::now() > deadline {
-            bail!("pointer agent did not start");
+            bail!("input agent did not start");
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }

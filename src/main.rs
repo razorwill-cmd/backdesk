@@ -113,9 +113,9 @@ enum Cmd {
     },
     /// Check dependencies and that a hidden desktop can start.
     Doctor,
-    /// (internal) Owns the hidden desktop's virtual pointer; started by the session.
+    /// (internal) Owns the hidden desktop's virtual pointer and keyboard; started by the session.
     #[command(hide = true)]
-    PointerAgent {
+    InputAgent {
         #[arg(long, value_parser = parse_size)]
         size: (u32, u32),
         #[arg(long)]
@@ -237,8 +237,8 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         serve().await?;
         return Ok(ExitCode::SUCCESS);
     };
-    if let Cmd::PointerAgent { size, socket } = cmd {
-        tokio::task::spawn_blocking(move || backdesk::pointer::run_agent(&socket, size)).await??;
+    if let Cmd::InputAgent { size, socket } = cmd {
+        tokio::task::spawn_blocking(move || backdesk::agent::run_agent(&socket, size)).await??;
         return Ok(ExitCode::SUCCESS);
     }
     let d = Desktop::new("cli").await?;
@@ -397,7 +397,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             }
         }
         Cmd::Doctor => return doctor().await,
-        Cmd::PointerAgent { .. } => unreachable!("handled above"),
+        Cmd::InputAgent { .. } => unreachable!("handled above"),
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -411,7 +411,6 @@ async fn doctor() -> anyhow::Result<ExitCode> {
     let required = [
         ("sway", "sway"),
         ("grim", "grim"),
-        ("wtype", "wtype"),
         ("dbus-run-session", "dbus"),
         ("systemd-run", "systemd"),
         ("wl-copy", "wl-clipboard"),

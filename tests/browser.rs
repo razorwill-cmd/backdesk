@@ -137,3 +137,49 @@ async fn apps_receive_pointer_events() {
     assert!(wait_title(&d, "scrolled", 3).await, "app saw no scroll");
     d.shutdown().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn brave_receives_typed_text_exactly() {
+    // Regression: wtype re-uploads its keymap mid-string whenever a new character
+    // appears; Chromium drops keys around each change ("@example.com" -> "example.com",
+    // "claude-test@example.com" -> "claude-test@examplcom").
+    let t = TestDir::new();
+    let page = t.path().join("type.html");
+    std::fs::write(
+        &page,
+        "<html><title>ready</title><body style='margin:0'>\
+         <input id=i autofocus style='width:100%;height:95vh;font-size:40px' \
+         oninput=\"document.title='v:'+this.value\"></body></html>",
+    )
+    .unwrap();
+    let d = Desktop::new("test").await.unwrap();
+    d.browser(&format!("file://{}", page.display()), BrowserKind::Brave, Then::None).await.unwrap();
+    assert!(wait_title(&d, "ready", 10).await);
+    let (w, h) = d.desktop_state().await.unwrap().size;
+    d.click(Some((w as i32 / 2, h as i32 / 2)), backdesk::input::Button::Left, false, Then::None).await.unwrap();
+    for text in [
+        "@example.com",
+        "claude-test@example.com",
+        "The quick brown fox jumps over the lazy dog 0123456789 !#$%&()*+,-./:;<=>?[]^_{|}~",
+        "café ✓ ünïcödé",
+    ] {
+        d.key("ctrl+a", Then::None).await.unwrap();
+        d.key("BackSpace", Then::None).await.unwrap();
+        d.type_text(text, Then::None).await.unwrap();
+        let want = format!("v:{text}");
+        let ok = common::wait_until(Duration::from_secs(3), || {
+            let rt = tokio::runtime::Handle::current();
+            tokio::task::block_in_place(|| rt.block_on(d.desktop_state()))
+                .map(|s| s.windows.iter().any(|w| w.title.as_deref().map(|t| t.trim_end_matches(" - Brave")) == Some(want.as_str())))
+                .unwrap_or(false)
+        });
+        let got: Vec<_> = d.desktop_state().await.unwrap().windows.into_iter().map(|w| w.title).collect();
+        if !ok {
+            let shot = d.screenshot(None, None, Some(0.5)).await.unwrap();
+            std::fs::write("/tmp/claude-1000/bd-typing-fail.png", &shot.png).unwrap();
+            d.shutdown().await.unwrap();
+        }
+        assert!(ok, "typed {text:?}, page shows {got:?}");
+    }
+    d.shutdown().await.unwrap();
+}

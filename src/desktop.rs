@@ -79,6 +79,9 @@ fn flag(name: &str) -> bool {
     std::env::var(name).is_ok_and(|v| !v.is_empty() && v != "0")
 }
 
+/// How long a newly opened browser needs before it accepts input.
+const BROWSER_SETTLE: Duration = Duration::from_millis(1500);
+
 pub fn default_size() -> (u32, u32) {
     std::env::var("BACKDESK_SIZE")
         .ok()
@@ -170,7 +173,11 @@ impl Desktop {
         let res = f().await;
         self.journal.record(tool, &args, &res.as_ref().map(String::clone).map_err(|e| format!("{e:#}")));
         let message = res?;
-        let mut out = ActResult { message, state: None, shot: None };
+        self.follow_up(ActResult { message, state: None, shot: None }, then).await
+    }
+
+    /// Appends what `then` asks for to an action's result.
+    async fn follow_up(&self, mut out: ActResult, then: Then) -> anyhow::Result<ActResult> {
         match then {
             Then::None => {}
             Then::Desktop => out.state = Some(self.desktop_state().await?),
@@ -380,7 +387,11 @@ impl Desktop {
                 chromium_family(&bin, &p, &u)
             }
         };
-        self.launch(&cmd, None, Duration::from_secs(15), then).await
+        let r = self.launch(&cmd, None, Duration::from_secs(15), Then::None).await?;
+        // A just-opened browser ignores input for a moment even after its page has
+        // loaded; give it that moment so the caller's first click/keys aren't lost.
+        tokio::time::sleep(BROWSER_SETTLE).await;
+        self.follow_up(r, then).await
     }
 
     /// focus | move (needs `ws`) | close | fullscreen | toggle_floating

@@ -13,7 +13,7 @@ Khallouki (MIT), which does this for Hyprland.
 ## Install
 
 ```sh
-sudo apt install sway grim wtype wl-clipboard foot   # runtime dependencies
+sudo apt install sway grim wl-clipboard foot   # runtime dependencies
 cargo install --path .
 backdesk doctor                                        # checks everything, incl. a test desktop
 claude mcp add -s user backdesk -- ~/.cargo/bin/backdesk
@@ -38,8 +38,9 @@ or `kind: firefox` / `kind: chromium` (Chromium, Google Chrome, or Playwright's
 - **Not available inside:** the password keyring / secret service (saved logins).
 - Browsers opened with the `browser` tool always get a fresh throwaway profile
   (in `~/.cache/backdesk/profiles`, deleted when the desktop stops).
-- Mouse input comes from a virtual pointer owned by a small helper
-  (`backdesk pointer-agent`) that runs inside the hidden desktop.
+- Mouse and keyboard input come from a virtual pointer and keyboard owned by a small helper
+  (`backdesk input-agent`) that runs inside the hidden desktop. Text is typed with
+  one keyboard layout covering the whole text, so browsers never drop characters.
 
 ## Using it
 

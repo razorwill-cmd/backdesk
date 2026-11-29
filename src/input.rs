@@ -1,13 +1,13 @@
-//! Pointer (Sway seat commands), keyboard (wtype) and clipboard (wl-clipboard) for
+//! Pointer and keyboard (through the input agent) and clipboard (wl-clipboard) for
 //! the hidden desktop.
 
 use std::process::Stdio;
 use std::time::Duration;
 
-use anyhow::{Context, anyhow, bail};
+use anyhow::{Context, bail};
 use tokio::io::AsyncWriteExt;
 
-use crate::pointer;
+use crate::agent;
 use crate::session::{SessionInfo, child_command};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize, schemars::JsonSchema)]
@@ -19,16 +19,12 @@ pub enum Button {
     Right,
 }
 
-/// Pause wtype makes before its first key: without it the compositor sometimes drops
-/// that key (measured: ~25% of invocations).
-const WTYPE_SETTLE_MS: &str = "60";
-
 impl Button {
     fn code(self) -> u32 {
         match self {
-            Button::Left => pointer::BTN_LEFT,
-            Button::Middle => pointer::BTN_MIDDLE,
-            Button::Right => pointer::BTN_RIGHT,
+            Button::Left => agent::BTN_LEFT,
+            Button::Middle => agent::BTN_MIDDLE,
+            Button::Right => agent::BTN_RIGHT,
         }
     }
 }
@@ -42,7 +38,7 @@ fn btn(b: Button, pressed: bool) -> String {
 }
 
 pub async fn pointer_move(info: &SessionInfo, x: i32, y: i32) -> anyhow::Result<()> {
-    pointer::send(info, &[mv(x, y)]).await
+    agent::send(info, &[mv(x, y)]).await
 }
 
 pub async fn click(
@@ -56,24 +52,24 @@ pub async fn click(
         cmds.push(mv(x, y));
     }
     cmds.extend([btn(b, true), btn(b, false)]);
-    pointer::send(info, &cmds).await?;
+    agent::send(info, &cmds).await?;
     if double {
         tokio::time::sleep(Duration::from_millis(50)).await;
-        pointer::send(info, &[btn(b, true), btn(b, false)]).await?;
+        agent::send(info, &[btn(b, true), btn(b, false)]).await?;
     }
     Ok(())
 }
 
 pub async fn drag(info: &SessionInfo, from: (i32, i32), to: (i32, i32), b: Button) -> anyhow::Result<()> {
-    pointer::send(info, &[mv(from.0, from.1), btn(b, true)]).await?;
+    agent::send(info, &[mv(from.0, from.1), btn(b, true)]).await?;
     const STEPS: i32 = 10;
     for i in 1..=STEPS {
         let x = from.0 + (to.0 - from.0) * i / STEPS;
         let y = from.1 + (to.1 - from.1) * i / STEPS;
         tokio::time::sleep(Duration::from_millis(15)).await;
-        pointer::send(info, &[mv(x, y)]).await?;
+        agent::send(info, &[mv(x, y)]).await?;
     }
-    pointer::send(info, &[btn(b, false)]).await
+    agent::send(info, &[btn(b, false)]).await
 }
 
 /// Scrolls in notches: positive dy scrolls down, positive dx scrolls right.
@@ -88,63 +84,20 @@ pub async fn scroll(info: &SessionInfo, dy: i32, dx: i32, at: Option<(i32, i32)>
     if dx != 0 {
         cmds.push(format!("scroll 1 {dx}"));
     }
-    pointer::send(info, &cmds).await
+    agent::send(info, &cmds).await
 }
 
-fn modifier(name: &str) -> Option<&'static str> {
-    match name.to_ascii_lowercase().as_str() {
-        "ctrl" | "control" => Some("ctrl"),
-        "shift" => Some("shift"),
-        "alt" => Some("alt"),
-        "super" | "logo" | "win" | "meta" => Some("logo"),
-        _ => None,
-    }
+/// Types `text` literally.
+pub async fn type_text(info: &SessionInfo, text: &str) -> anyhow::Result<()> {
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
+    agent::send(info, &[format!("type {b64}")]).await
 }
 
-fn key_name(name: &str) -> String {
-    match name.to_ascii_lowercase().as_str() {
-        "enter" | "return" => "Return".into(),
-        "esc" | "escape" => "Escape".into(),
-        "tab" => "Tab".into(),
-        "space" => "space".into(),
-        "backspace" => "BackSpace".into(),
-        "delete" | "del" => "Delete".into(),
-        "up" => "Up".into(),
-        "down" => "Down".into(),
-        "left" => "Left".into(),
-        "right" => "Right".into(),
-        "home" => "Home".into(),
-        "end" => "End".into(),
-        "pageup" => "Page_Up".into(),
-        "pagedown" => "Page_Down".into(),
-        _ if name.chars().count() == 1 => name.to_lowercase(),
-        _ => name.to_string(), // an XKB keysym name such as F5
-    }
-}
-
-/// "ctrl+shift+t" → wtype arguments pressing the modifiers, tapping the key, and
-/// releasing the modifiers in reverse order.
-pub fn combo_to_wtype_args(combo: &str) -> anyhow::Result<Vec<String>> {
-    let parts: Vec<&str> = combo.split('+').map(str::trim).filter(|p| !p.is_empty()).collect();
-    let Some((last, mods)) = parts.split_last() else {
-        bail!("empty key combo");
-    };
-    if modifier(last).is_some() {
-        bail!("key combo {combo:?} has no key besides modifiers");
-    }
-    let mods: Vec<&str> = mods
-        .iter()
-        .map(|m| modifier(m).ok_or_else(|| anyhow!("unknown modifier {m:?} in {combo:?}")))
-        .collect::<Result<_, _>>()?;
-    let mut args = Vec::new();
-    for m in &mods {
-        args.extend(["-M".to_string(), m.to_string()]);
-    }
-    args.extend(["-k".to_string(), key_name(last)]);
-    for m in mods.iter().rev() {
-        args.extend(["-m".to_string(), m.to_string()]);
-    }
-    Ok(args)
+/// Presses a key or combo such as "Return" or "ctrl+shift+t".
+pub async fn key(info: &SessionInfo, combo: &str) -> anyhow::Result<()> {
+    let c = crate::keys::parse_combo(combo)?;
+    agent::send(info, &[format!("key {} {}", c.mods, c.keysym)]).await
 }
 
 async fn run_checked(mut cmd: tokio::process::Command, what: &str, stdin: Option<&str>) -> anyhow::Result<Vec<u8>> {
@@ -165,20 +118,6 @@ async fn run_checked(mut cmd: tokio::process::Command, what: &str, stdin: Option
         bail!("{what} failed: {}", String::from_utf8_lossy(&out.stderr).trim());
     }
     Ok(out.stdout)
-}
-
-/// Types `text` literally (passed on stdin, so nothing is parsed as an option).
-pub async fn type_text(info: &SessionInfo, text: &str) -> anyhow::Result<()> {
-    let args = vec!["-s".into(), WTYPE_SETTLE_MS.into(), "-".into()];
-    run_checked(child_command(info, "wtype", &args), "wtype", Some(text)).await?;
-    Ok(())
-}
-
-pub async fn key(info: &SessionInfo, combo: &str) -> anyhow::Result<()> {
-    let mut args = vec!["-s".to_string(), WTYPE_SETTLE_MS.to_string()];
-    args.extend(combo_to_wtype_args(combo)?);
-    run_checked(child_command(info, "wtype", &args), "wtype", None).await?;
-    Ok(())
 }
 
 pub async fn clipboard_read(info: &SessionInfo) -> anyhow::Result<String> {
@@ -206,34 +145,3 @@ pub async fn clipboard_write(info: &SessionInfo, text: &str) -> anyhow::Result<(
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn v(s: &[&str]) -> Vec<String> {
-        s.iter().map(|x| x.to_string()).collect()
-    }
-
-    #[test]
-    fn combo_with_modifiers() {
-        assert_eq!(
-            combo_to_wtype_args("ctrl+shift+t").unwrap(),
-            v(&["-M", "ctrl", "-M", "shift", "-k", "t", "-m", "shift", "-m", "ctrl"])
-        );
-    }
-
-    #[test]
-    fn combo_aliases() {
-        assert_eq!(combo_to_wtype_args("enter").unwrap(), v(&["-k", "Return"]));
-        assert_eq!(
-            combo_to_wtype_args("super+Return").unwrap(),
-            v(&["-M", "logo", "-k", "Return", "-m", "logo"])
-        );
-    }
-
-    #[test]
-    fn combo_rejects_empty_and_modifier_only() {
-        assert!(combo_to_wtype_args("").is_err());
-        assert!(combo_to_wtype_args("ctrl").is_err());
-    }
-}
