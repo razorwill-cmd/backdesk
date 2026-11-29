@@ -67,6 +67,13 @@ backdesk stop                        # emergency stop
 GUI programs started from an ordinary shell would open on **your** screen. Always
 go through `launch`, `browser` or `backdesk run`.
 
+## Secrets
+
+Claude can type a password without ever seeing it. Put it in
+`~/.config/backdesk/secrets/<name>` (one line, `chmod 600`) and Claude types it with
+`keyboard {secret: "<name>"}` (CLI: `backdesk keyboard secret <name>`). Only the name
+appears in tool results and the journal.
+
 ## Safety
 
 - `backdesk stop` is the emergency stop. It stops the hidden desktop, and it stays

@@ -7,5 +7,6 @@ pub mod ipc;
 pub mod journal;
 pub mod keys;
 pub mod mcp;
+pub mod secrets;
 pub mod session;
 pub mod sway;

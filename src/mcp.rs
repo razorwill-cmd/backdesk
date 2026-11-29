@@ -97,8 +97,11 @@ pub struct PointerArgs {
 pub struct KeyboardArgs {
     /// Text to type literally.
     pub text: Option<String>,
-    /// A key or combo, e.g. "Return", "ctrl+l", "super+shift+q". Give text or key, not both.
+    /// A key or combo, e.g. "Return", "ctrl+l", "super+shift+q".
     pub key: Option<String>,
+    /// Name of a stored secret (e.g. a password) to type without seeing it.
+    /// Give exactly one of text, key or secret.
+    pub secret: Option<String>,
     pub then: Option<Then>,
 }
 
@@ -290,13 +293,14 @@ impl BackdeskServer {
         })
     }
 
-    #[tool(description = "Keyboard: type `text` literally, or press `key` (e.g. Return, ctrl+l, super+shift+q).")]
+    #[tool(description = "Keyboard: type `text` literally, press `key` (e.g. Return, ctrl+l, super+shift+q), or type a stored `secret` by name (e.g. a password) without seeing it.")]
     async fn keyboard(&self, Parameters(a): Parameters<KeyboardArgs>) -> ToolResult {
         let then = a.then.unwrap_or_default();
-        self.done(match (a.text, a.key) {
-            (Some(t), None) => self.desktop.type_text(&t, then).await,
-            (None, Some(k)) => self.desktop.key(&k, then).await,
-            _ => Err(anyhow::anyhow!("give exactly one of text or key")),
+        self.done(match (a.text, a.key, a.secret) {
+            (Some(t), None, None) => self.desktop.type_text(&t, then).await,
+            (None, Some(k), None) => self.desktop.key(&k, then).await,
+            (None, None, Some(s)) => self.desktop.type_secret(&s, then).await,
+            _ => Err(anyhow::anyhow!("give exactly one of text, key or secret")),
         })
     }
 

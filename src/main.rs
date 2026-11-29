@@ -149,6 +149,8 @@ enum PointerCmd {
 enum KeyboardCmd {
     Type { text: String },
     Key { combo: String },
+    /// Type a stored secret by name (~/.config/backdesk/secrets/NAME).
+    Secret { name: String },
 }
 
 #[derive(Subcommand)]
@@ -331,6 +333,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let r = match action {
                 KeyboardCmd::Type { text } => d.type_text(&text, Then::None).await?,
                 KeyboardCmd::Key { combo } => d.key(&combo, Then::None).await?,
+                KeyboardCmd::Secret { name } => d.type_secret(&name, Then::None).await?,
             };
             print_act(&r, json);
         }

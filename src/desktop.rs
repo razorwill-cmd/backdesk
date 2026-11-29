@@ -313,6 +313,17 @@ impl Desktop {
         .await
     }
 
+    /// Types a secret by name (see secrets.rs); only the name is ever recorded.
+    pub async fn type_secret(&self, name: &str, then: Then) -> anyhow::Result<ActResult> {
+        self.act("keyboard", json!({"secret": name}), then, async || {
+            let value = crate::secrets::read(name)?;
+            let info = self.session().await?;
+            input::type_text(&info, &value).await?;
+            Ok(format!("typed secret {name}"))
+        })
+        .await
+    }
+
     pub async fn key(&self, combo: &str, then: Then) -> anyhow::Result<ActResult> {
         self.act("keyboard", json!({"key": combo}), then, async || {
             let info = self.session().await?;
