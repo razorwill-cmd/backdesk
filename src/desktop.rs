@@ -3,6 +3,7 @@
 //! every action in the journal, and can append the effect (`then`).
 
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -54,6 +55,7 @@ pub struct ActResult {
 #[serde(rename_all = "lowercase")]
 pub enum BrowserKind {
     #[default]
+    Brave,
     Firefox,
     Chromium,
 }
@@ -65,6 +67,8 @@ pub struct Desktop {
     size: (u32, u32),
     owns: AtomicBool,
     journal: Journal,
+    /// Set when this Desktop replaced a crashed session; reported once.
+    notice: Mutex<Option<String>>,
 }
 
 fn flag(name: &str) -> bool {
@@ -99,7 +103,13 @@ impl Desktop {
             size: default_size(),
             owns: AtomicBool::new(false),
             journal: Journal::open(&dir),
+            notice: Mutex::new(None),
         })
+    }
+
+    /// A one-time message for the caller (e.g. the desktop was restarted).
+    pub fn take_notice(&self) -> Option<String> {
+        self.notice.lock().unwrap().take()
     }
 
     pub fn readonly(&self) -> bool {
@@ -112,6 +122,7 @@ impl Desktop {
 
     /// The live session; starts one unless the user's emergency stop is in force.
     pub async fn session(&self) -> anyhow::Result<SessionInfo> {
+        let had_record = session::has_record();
         if let Some(info) = session::attach().await? {
             return Ok(info);
         }
@@ -119,6 +130,13 @@ impl Desktop {
             return Err(DesktopError::Halted.into());
         }
         let info = session::start(self.size, &self.owner).await?;
+        if had_record {
+            *self.notice.lock().unwrap() = Some(
+                "note: the hidden desktop had stopped unexpectedly and was restarted empty; \
+                 apps that were open are gone"
+                    .into(),
+            );
+        }
         if info.started_by == self.owner {
             self.owns.store(true, Ordering::SeqCst);
         }
@@ -208,8 +226,8 @@ impl Desktop {
 
     pub async fn pointer_move(&self, x: i32, y: i32, then: Then) -> anyhow::Result<ActResult> {
         self.act("pointer", json!({"action": "move", "x": x, "y": y}), then, async || {
-            let (_, sway) = self.sway().await?;
-            input::pointer_move(&sway, x, y).await?;
+            let info = self.session().await?;
+            input::pointer_move(&info, x, y).await?;
             Ok(format!("pointer at ({x}, {y})"))
         })
         .await
@@ -224,8 +242,8 @@ impl Desktop {
     ) -> anyhow::Result<ActResult> {
         let args = json!({"action": if double {"double_click"} else {"click"}, "at": at, "button": format!("{button:?}")});
         self.act("pointer", args, then, async || {
-            let (_, sway) = self.sway().await?;
-            input::click(&sway, at, button, double).await?;
+            let info = self.session().await?;
+            input::click(&info, at, button, double).await?;
             Ok(match at {
                 Some((x, y)) => format!("clicked {button:?} at ({x}, {y})"),
                 None => format!("clicked {button:?}"),
@@ -242,8 +260,8 @@ impl Desktop {
         then: Then,
     ) -> anyhow::Result<ActResult> {
         self.act("pointer", json!({"action": "drag", "from": from, "to": to}), then, async || {
-            let (_, sway) = self.sway().await?;
-            input::drag(&sway, from, to, button).await?;
+            let info = self.session().await?;
+            input::drag(&info, from, to, button).await?;
             Ok(format!("dragged from {from:?} to {to:?}"))
         })
         .await
@@ -257,8 +275,8 @@ impl Desktop {
         then: Then,
     ) -> anyhow::Result<ActResult> {
         self.act("pointer", json!({"action": "scroll", "dy": dy, "dx": dx, "at": at}), then, async || {
-            let (_, sway) = self.sway().await?;
-            input::scroll(&sway, dy, dx, at).await?;
+            let info = self.session().await?;
+            input::scroll(&info, dy, dx, at).await?;
             Ok(format!("scrolled dy={dy} dx={dx}"))
         })
         .await
@@ -332,6 +350,12 @@ impl Desktop {
                 })?;
                 format!("{} --new-instance --no-remote --profile {p} {u}", sh_quote(&bin))
             }
+            BrowserKind::Brave => {
+                let bin = find_browser(&["brave-browser", "brave"]).ok_or_else(|| {
+                    anyhow::anyhow!("Brave is not installed (see brave.com/linux), or use kind=firefox|chromium")
+                })?;
+                chromium_family(&bin, &p, &u)
+            }
             BrowserKind::Chromium => {
                 let bin = find_browser(&["chromium", "chromium-browser", "google-chrome"])
                     .or_else(playwright_chromium)
@@ -340,10 +364,7 @@ impl Desktop {
                             "no Chromium found (install chromium, or run `npx playwright install chromium`)"
                         )
                     })?;
-                format!(
-                    "{} --user-data-dir={p} --ozone-platform=wayland --no-first-run --no-default-browser-check {u}",
-                    sh_quote(&bin)
-                )
+                chromium_family(&bin, &p, &u)
             }
         };
         self.launch(&cmd, None, Duration::from_secs(15), then).await
@@ -433,6 +454,18 @@ impl Desktop {
         }
         Ok(())
     }
+}
+
+/// Launch command for Chromium-based browsers (Brave, Chromium, Chrome): a private
+/// profile dir, native Wayland, and no first-run/default-browser prompts.
+/// `--password-store=basic`: the hidden session's private D-Bus has no keyring, and
+/// without this flag every http(s) page load stalls waiting for one.
+/// `profile` and `url` are already shell-quoted.
+fn chromium_family(bin: &str, profile: &str, url: &str) -> String {
+    format!(
+        "{} --user-data-dir={profile} --ozone-platform=wayland --no-first-run --no-default-browser-check --password-store=basic {url}",
+        sh_quote(bin)
+    )
 }
 
 fn find_browser(names: &[&str]) -> Option<String> {

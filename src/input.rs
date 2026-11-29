@@ -7,8 +7,8 @@ use std::time::Duration;
 use anyhow::{Context, anyhow, bail};
 use tokio::io::AsyncWriteExt;
 
+use crate::pointer;
 use crate::session::{SessionInfo, child_command};
-use crate::sway::Sway;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -24,68 +24,71 @@ pub enum Button {
 const WTYPE_SETTLE_MS: &str = "60";
 
 impl Button {
-    fn sway_name(self) -> &'static str {
+    fn code(self) -> u32 {
         match self {
-            Button::Left => "button1",
-            Button::Middle => "button2",
-            Button::Right => "button3",
+            Button::Left => pointer::BTN_LEFT,
+            Button::Middle => pointer::BTN_MIDDLE,
+            Button::Right => pointer::BTN_RIGHT,
         }
     }
 }
 
-pub async fn pointer_move(sway: &Sway, x: i32, y: i32) -> anyhow::Result<()> {
-    sway.command(&format!("seat - cursor set {x} {y}")).await
+fn mv(x: i32, y: i32) -> String {
+    format!("move {x} {y}")
 }
 
-async fn press_release(sway: &Sway, button: &str) -> anyhow::Result<()> {
-    sway.command(&format!("seat - cursor press {button}; seat - cursor release {button}"))
-        .await
+fn btn(b: Button, pressed: bool) -> String {
+    format!("button {} {}", b.code(), if pressed { 1 } else { 0 })
+}
+
+pub async fn pointer_move(info: &SessionInfo, x: i32, y: i32) -> anyhow::Result<()> {
+    pointer::send(info, &[mv(x, y)]).await
 }
 
 pub async fn click(
-    sway: &Sway,
+    info: &SessionInfo,
     at: Option<(i32, i32)>,
     b: Button,
     double: bool,
 ) -> anyhow::Result<()> {
+    let mut cmds = Vec::new();
     if let Some((x, y)) = at {
-        pointer_move(sway, x, y).await?;
+        cmds.push(mv(x, y));
     }
-    press_release(sway, b.sway_name()).await?;
+    cmds.extend([btn(b, true), btn(b, false)]);
+    pointer::send(info, &cmds).await?;
     if double {
         tokio::time::sleep(Duration::from_millis(50)).await;
-        press_release(sway, b.sway_name()).await?;
+        pointer::send(info, &[btn(b, true), btn(b, false)]).await?;
     }
     Ok(())
 }
 
-pub async fn drag(sway: &Sway, from: (i32, i32), to: (i32, i32), b: Button) -> anyhow::Result<()> {
-    pointer_move(sway, from.0, from.1).await?;
-    sway.command(&format!("seat - cursor press {}", b.sway_name())).await?;
+pub async fn drag(info: &SessionInfo, from: (i32, i32), to: (i32, i32), b: Button) -> anyhow::Result<()> {
+    pointer::send(info, &[mv(from.0, from.1), btn(b, true)]).await?;
     const STEPS: i32 = 10;
     for i in 1..=STEPS {
         let x = from.0 + (to.0 - from.0) * i / STEPS;
         let y = from.1 + (to.1 - from.1) * i / STEPS;
         tokio::time::sleep(Duration::from_millis(15)).await;
-        pointer_move(sway, x, y).await?;
+        pointer::send(info, &[mv(x, y)]).await?;
     }
-    sway.command(&format!("seat - cursor release {}", b.sway_name())).await
+    pointer::send(info, &[btn(b, false)]).await
 }
 
 /// Scrolls in notches: positive dy scrolls down, positive dx scrolls right.
-pub async fn scroll(sway: &Sway, dy: i32, dx: i32, at: Option<(i32, i32)>) -> anyhow::Result<()> {
+pub async fn scroll(info: &SessionInfo, dy: i32, dx: i32, at: Option<(i32, i32)>) -> anyhow::Result<()> {
+    let mut cmds = Vec::new();
     if let Some((x, y)) = at {
-        pointer_move(sway, x, y).await?;
+        cmds.push(mv(x, y));
     }
-    let vertical = if dy < 0 { "button4" } else { "button5" };
-    let horizontal = if dx < 0 { "button6" } else { "button7" };
-    for _ in 0..dy.unsigned_abs() {
-        press_release(sway, vertical).await?;
+    if dy != 0 {
+        cmds.push(format!("scroll 0 {dy}"));
     }
-    for _ in 0..dx.unsigned_abs() {
-        press_release(sway, horizontal).await?;
+    if dx != 0 {
+        cmds.push(format!("scroll 1 {dx}"));
     }
-    Ok(())
+    pointer::send(info, &cmds).await
 }
 
 fn modifier(name: &str) -> Option<&'static str> {

@@ -115,7 +115,7 @@ pub struct LaunchArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct BrowserArgs {
     pub url: String,
-    /// firefox (default) | chromium. Always a fresh throwaway profile.
+    /// brave (default) | firefox | chromium. Always a fresh throwaway profile.
     pub kind: Option<BrowserKind>,
     pub then: Option<Then>,
 }
@@ -190,8 +190,8 @@ fn act_content(r: ActResult) -> CallToolResult {
     CallToolResult::success(c)
 }
 
-fn done(r: anyhow::Result<ActResult>) -> ToolResult {
-    Ok(r.map(act_content).unwrap_or_else(err))
+fn done(r: anyhow::Result<ActResult>) -> CallToolResult {
+    r.map(act_content).unwrap_or_else(err)
 }
 
 fn need(v: Option<i32>, what: &str) -> anyhow::Result<i32> {
@@ -217,9 +217,21 @@ impl BackdeskServer {
         BackdeskServer { desktop, tool_router }
     }
 
+    /// Puts any one-time notice (e.g. "desktop was restarted") first in the result.
+    fn note(&self, mut r: CallToolResult) -> ToolResult {
+        if let Some(n) = self.desktop.take_notice() {
+            r.content.insert(0, ContentBlock::text(n));
+        }
+        Ok(r)
+    }
+
+    fn done(&self, r: anyhow::Result<ActResult>) -> ToolResult {
+        self.note(done(r))
+    }
+
     #[tool(description = "The hidden desktop's state: screen size, workspaces, windows (id, app_id, title, pid, workspace, rect, focused, floating).")]
     async fn desktop(&self, Parameters(_): Parameters<Empty>) -> ToolResult {
-        Ok(match self.desktop.desktop_state().await {
+        self.note(match self.desktop.desktop_state().await {
             Ok(s) => CallToolResult::success(vec![ContentBlock::text(
                 serde_json::to_string_pretty(&s).unwrap_or_default(),
             )]),
@@ -230,7 +242,7 @@ impl BackdeskServer {
     #[tool(description = "Screenshot of the hidden desktop (whole screen, one window, or a region). Returns a PNG and its scale/origin.")]
     async fn screenshot(&self, Parameters(a): Parameters<ScreenshotArgs>) -> ToolResult {
         let region = a.region.map(|r| Rect { x: r.x, y: r.y, width: r.width, height: r.height });
-        Ok(match self.desktop.screenshot(a.window_id, region, a.scale).await {
+        self.note(match self.desktop.screenshot(a.window_id, region, a.scale).await {
             Ok(s) => CallToolResult::success(shot_content(&s)),
             Err(e) => err(e),
         })
@@ -239,7 +251,7 @@ impl BackdeskServer {
     #[tool(description = "Full-resolution crop around a point, for reading small text.")]
     async fn zoom(&self, Parameters(a): Parameters<ZoomArgs>) -> ToolResult {
         let size = (a.width.unwrap_or(400), a.height.unwrap_or(300));
-        Ok(match self.desktop.zoom(a.x, a.y, size).await {
+        self.note(match self.desktop.zoom(a.x, a.y, size).await {
             Ok(s) => CallToolResult::success(shot_content(&s)),
             Err(e) => err(e),
         })
@@ -248,7 +260,7 @@ impl BackdeskServer {
     #[tool(description = "Wait for a window event (window_new, window_close, window_title, window_focus), optionally matching app_id/title.")]
     async fn wait_for(&self, Parameters(a): Parameters<WaitArgs>) -> ToolResult {
         let timeout = Duration::from_secs(a.timeout_secs.unwrap_or(10));
-        Ok(match self.desktop.wait_for(a.event, a.matching.as_deref(), timeout).await {
+        self.note(match self.desktop.wait_for(a.event, a.matching.as_deref(), timeout).await {
             Ok(Some(w)) => CallToolResult::success(vec![ContentBlock::text(
                 serde_json::to_string_pretty(&w).unwrap_or_default(),
             )]),
@@ -263,7 +275,7 @@ impl BackdeskServer {
         let button = a.button.unwrap_or_default();
         let at = a.x.zip(a.y);
         let d = &self.desktop;
-        done(match a.action {
+        self.done(match a.action {
             PointerAction::Move => match at {
                 Some((x, y)) => d.pointer_move(x, y, then).await,
                 None => Err(anyhow::anyhow!("move needs x and y")),
@@ -281,7 +293,7 @@ impl BackdeskServer {
     #[tool(description = "Keyboard: type `text` literally, or press `key` (e.g. Return, ctrl+l, super+shift+q).")]
     async fn keyboard(&self, Parameters(a): Parameters<KeyboardArgs>) -> ToolResult {
         let then = a.then.unwrap_or_default();
-        done(match (a.text, a.key) {
+        self.done(match (a.text, a.key) {
             (Some(t), None) => self.desktop.type_text(&t, then).await,
             (None, Some(k)) => self.desktop.key(&k, then).await,
             _ => Err(anyhow::anyhow!("give exactly one of text or key")),
@@ -291,12 +303,12 @@ impl BackdeskServer {
     #[tool(description = "Run a shell command inside the hidden desktop and wait for its first window.")]
     async fn launch(&self, Parameters(a): Parameters<LaunchArgs>) -> ToolResult {
         let wait = Duration::from_secs(a.wait_secs.unwrap_or(5));
-        done(self.desktop.launch(&a.command, a.workspace.as_deref(), wait, a.then.unwrap_or_default()).await)
+        self.done(self.desktop.launch(&a.command, a.workspace.as_deref(), wait, a.then.unwrap_or_default()).await)
     }
 
     #[tool(description = "Open a URL in a browser on the hidden desktop, with a fresh throwaway profile.")]
     async fn browser(&self, Parameters(a): Parameters<BrowserArgs>) -> ToolResult {
-        done(self.desktop.browser(&a.url, a.kind.unwrap_or_default(), a.then.unwrap_or_default()).await)
+        self.done(self.desktop.browser(&a.url, a.kind.unwrap_or_default(), a.then.unwrap_or_default()).await)
     }
 
     #[tool(description = "Window control by id: focus, move (to workspace), close, fullscreen, toggle_floating.")]
@@ -308,12 +320,12 @@ impl BackdeskServer {
             WindowAction::Fullscreen => "fullscreen",
             WindowAction::ToggleFloating => "toggle_floating",
         };
-        done(self.desktop.window(action, a.id, a.workspace.as_deref(), a.then.unwrap_or_default()).await)
+        self.done(self.desktop.window(action, a.id, a.workspace.as_deref(), a.then.unwrap_or_default()).await)
     }
 
     #[tool(description = "Read or write the hidden desktop's clipboard (needs BACKDESK_CLIPBOARD=1).")]
     async fn clipboard(&self, Parameters(a): Parameters<ClipboardArgs>) -> ToolResult {
-        Ok(match a.action {
+        self.note(match a.action {
             ClipboardAction::Read => match self.desktop.clipboard_read().await {
                 Ok(t) => CallToolResult::success(vec![ContentBlock::text(t)]),
                 Err(e) => err(e),
@@ -332,7 +344,7 @@ impl BackdeskServer {
             ControlAction::Stop => self.desktop.stop().await.map(|_| "stopped".to_string()),
             ControlAction::Reset => self.desktop.reset().await.map(|i| format!("reset ({})", i.unit)),
         };
-        Ok(match r {
+        self.note(match r {
             Ok(m) => CallToolResult::success(vec![ContentBlock::text(m)]),
             Err(e) => err(e),
         })

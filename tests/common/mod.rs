@@ -14,7 +14,10 @@ impl TestDir {
     pub fn new() -> TestDir {
         let dir = tempfile::Builder::new().prefix("bdt").tempdir_in("/tmp").unwrap();
         // SAFETY: tests run single-threaded (--test-threads=1).
-        unsafe { std::env::set_var("BACKDESK_RUNTIME_DIR", dir.path()) };
+        unsafe {
+            std::env::set_var("BACKDESK_RUNTIME_DIR", dir.path());
+            std::env::set_var("BACKDESK_BIN", env!("CARGO_BIN_EXE_backdesk"));
+        }
         TestDir { dir }
     }
     pub fn path(&self) -> &Path {

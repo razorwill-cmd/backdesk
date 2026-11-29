@@ -76,7 +76,7 @@ async fn click_focuses_window() {
     let left = state.windows.iter().find(|w| w.id == left.id).unwrap().clone();
     assert!(!left.focused);
     let c = (left.rect.x + left.rect.width / 2, left.rect.y + left.rect.height / 2);
-    input::click(&sway, Some(c), Button::Left, false).await.unwrap();
+    input::click(&info, Some(c), Button::Left, false).await.unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;
     let state = sway.state().await.unwrap();
     assert!(state.windows.iter().find(|w| w.id == left.id).unwrap().focused);
@@ -87,9 +87,9 @@ async fn click_focuses_window() {
 async fn scroll_does_not_error() {
     let _t = TestDir::new();
     let info = start((800, 600), "test").await.unwrap();
-    let sway = Sway::connect(&info).await.unwrap();
-    input::scroll(&sway, 3, 0, Some((100, 100))).await.unwrap();
-    input::scroll(&sway, -3, 2, None).await.unwrap();
+    let _sway = Sway::connect(&info).await.unwrap();
+    input::scroll(&info, 3, 0, Some((100, 100))).await.unwrap();
+    input::scroll(&info, -3, 2, None).await.unwrap();
     stop().await.unwrap();
 }
 

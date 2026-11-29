@@ -98,6 +98,11 @@ async fn ipc_alive(sock: &Path) -> bool {
     matches!(tokio::time::timeout(Duration::from_secs(2), fut).await, Ok(Ok(_)))
 }
 
+/// Whether a session record exists (live or dead).
+pub fn has_record() -> bool {
+    info_path().exists()
+}
+
 /// The live session, if any. A dead one is cleaned up and yields None.
 pub async fn attach() -> anyhow::Result<Option<SessionInfo>> {
     let Some(info) = read_info() else {
@@ -239,8 +244,62 @@ async fn launch(size: (u32, u32), started_by: &str) -> anyhow::Result<SessionInf
         started_by: started_by.to_string(),
         cgroup,
     };
+    if let Err(e) = start_pointer_agent(&info).await {
+        let _ = systemctl(&["stop", &info.unit]).await;
+        return Err(e.context("starting the pointer agent"));
+    }
     write_info(&info)?;
     Ok(info)
+}
+
+/// The backdesk binary, for helpers started inside the session. Tests (whose
+/// executable isn't backdesk) set BACKDESK_BIN.
+fn backdesk_bin() -> PathBuf {
+    if let Some(p) = std::env::var_os("BACKDESK_BIN") {
+        return PathBuf::from(p);
+    }
+    match std::env::current_exe() {
+        Ok(p) if p.file_name().is_some_and(|n| n == "backdesk") => p,
+        _ => PathBuf::from("backdesk"),
+    }
+}
+
+/// Starts `backdesk pointer-agent` inside the session and waits for its socket.
+async fn start_pointer_agent(info: &SessionInfo) -> anyhow::Result<()> {
+    let dir = session_dir();
+    let sock = crate::pointer::socket_path(&dir);
+    let _ = fs::remove_file(&sock);
+    let args = vec![
+        "pointer-agent".to_string(),
+        "--size".to_string(),
+        format!("{}x{}", info.size.0, info.size.1),
+        "--socket".to_string(),
+        sock.to_string_lossy().into_owned(),
+    ];
+    let bin = backdesk_bin();
+    let mut child = child_command(info, &bin.to_string_lossy(), &args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(File::create(dir.join("pointer.log"))?)
+        .process_group(0)
+        .spawn()
+        .with_context(|| format!("running {}", bin.display()))?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !sock.exists() {
+        if let Ok(Some(st)) = child.try_wait() {
+            let log = fs::read_to_string(dir.join("pointer.log")).unwrap_or_default();
+            bail!("pointer agent exited ({st}): {}", log.trim());
+        }
+        if Instant::now() > deadline {
+            bail!("pointer agent did not start");
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // It lives in the session's scope and dies with it; reap it in the background.
+    tokio::spawn(async move {
+        let _ = child.wait().await;
+    });
+    Ok(())
 }
 
 fn find_sway_pid(cgroup: &str) -> anyhow::Result<u32> {

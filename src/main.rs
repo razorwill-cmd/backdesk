@@ -85,7 +85,7 @@ enum Cmd {
     /// Open a URL in a browser with a fresh profile.
     Browser {
         url: String,
-        #[arg(long, value_enum, default_value = "firefox")]
+        #[arg(long, value_enum, default_value = "brave")]
         kind: Kind,
     },
     /// Window control by id.
@@ -113,6 +113,14 @@ enum Cmd {
     },
     /// Check dependencies and that a hidden desktop can start.
     Doctor,
+    /// (internal) Owns the hidden desktop's virtual pointer; started by the session.
+    #[command(hide = true)]
+    PointerAgent {
+        #[arg(long, value_parser = parse_size)]
+        size: (u32, u32),
+        #[arg(long)]
+        socket: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -167,6 +175,7 @@ enum Btn {
 
 #[derive(Clone, Copy, ValueEnum)]
 enum Kind {
+    Brave,
     Firefox,
     Chromium,
 }
@@ -228,6 +237,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         serve().await?;
         return Ok(ExitCode::SUCCESS);
     };
+    if let Cmd::PointerAgent { size, socket } = cmd {
+        tokio::task::spawn_blocking(move || backdesk::pointer::run_agent(&socket, size)).await??;
+        return Ok(ExitCode::SUCCESS);
+    }
     let d = Desktop::new("cli").await?;
     match cmd {
         Cmd::Start { size } => {
@@ -328,6 +341,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
         Cmd::Browser { url, kind } => {
             let k = match kind {
+                Kind::Brave => BrowserKind::Brave,
                 Kind::Firefox => BrowserKind::Firefox,
                 Kind::Chromium => BrowserKind::Chromium,
             };
@@ -383,6 +397,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             }
         }
         Cmd::Doctor => return doctor().await,
+        Cmd::PointerAgent { .. } => unreachable!("handled above"),
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -410,7 +425,11 @@ async fn doctor() -> anyhow::Result<ExitCode> {
             println!("✗ {bin} missing — sudo apt install {pkg}");
         }
     }
-    for (bin, note) in [("firefox", "browser tool, kind=firefox"), ("chromium", "browser tool, kind=chromium")] {
+    for (bin, note) in [
+        ("brave-browser", "browser tool, default"),
+        ("firefox", "browser tool, kind=firefox"),
+        ("chromium", "browser tool, kind=chromium"),
+    ] {
         println!("{} {bin} (optional: {note})", if on_path(bin) { "✓" } else { "·" });
     }
     let sysd = tokio::process::Command::new("systemctl").args(["--user", "is-system-running"]).output().await;

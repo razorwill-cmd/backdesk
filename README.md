@@ -19,8 +19,9 @@ backdesk doctor                                        # checks everything, incl
 claude mcp add -s user backdesk -- ~/.cargo/bin/backdesk
 ```
 
-Optional, for the `browser` tool: Firefox (`sudo apt install firefox`) or a
-Chromium (`chromium`, Google Chrome, or Playwright's `npx playwright install chromium`).
+For the `browser` tool: Brave (the default; see [brave.com/linux](https://brave.com/linux)),
+or `kind: firefox` / `kind: chromium` (Chromium, Google Chrome, or Playwright's
+`npx playwright install chromium`).
 
 ## How isolation works
 

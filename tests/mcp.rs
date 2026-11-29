@@ -184,6 +184,11 @@ fn tool_call_after_crash_restarts() {
     let r = s.call("desktop", json!({}));
     assert_ne!(r["isError"], true, "{r}");
     assert_ne!(unit_of(t.path()), first);
+    // Claude must be told the desktop was reset (apps it had open are gone).
+    assert!(text_of(&r).contains("restarted"), "{}", text_of(&r));
+    // ...but only once.
+    let r = s.call("desktop", json!({}));
+    assert!(!text_of(&r).contains("restarted"), "{}", text_of(&r));
     s.close();
 }
 

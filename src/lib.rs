@@ -5,5 +5,6 @@ pub mod input;
 pub mod ipc;
 pub mod journal;
 pub mod mcp;
+pub mod pointer;
 pub mod session;
 pub mod sway;
