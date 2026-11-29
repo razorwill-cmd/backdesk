@@ -1,24 +1,33 @@
+use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context;
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 
+use backdesk::desktop::{ActResult, BrowserKind, Desktop, DesktopError, Then, sh_quote};
+use backdesk::input::Button;
 use backdesk::session;
+use backdesk::sway::{Rect, WaitEvent};
 
 /// backdesk: a hidden desktop for Claude. With no arguments, runs the MCP server.
 #[derive(Parser)]
 #[command(version, about)]
 struct Cli {
+    /// Print raw JSON results.
+    #[arg(long, global = true)]
+    json: bool,
     #[command(subcommand)]
     cmd: Option<Cmd>,
 }
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Start the hidden desktop (or show the running one).
+    /// Start the hidden desktop (or show the running one). Clears an emergency stop.
     Start {
-        #[arg(long, default_value = "1536x960", value_parser = parse_size)]
-        size: (u32, u32),
+        #[arg(long, value_parser = parse_size)]
+        size: Option<(u32, u32)>,
     },
     /// Emergency stop: stop the hidden desktop and keep it stopped until `start`.
     Stop,
@@ -26,25 +35,156 @@ enum Cmd {
     Status,
     /// Print the hidden desktop's environment as shell `export` lines.
     Env,
-    /// Run a command inside the hidden desktop.
+    /// Run a command inside the hidden desktop (e.g. a dev server's browser tests).
     Run {
         #[arg(trailing_var_arg = true, required = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },
+    /// Screen size, workspaces and windows.
+    Desktop,
+    /// Save a screenshot as PNG.
+    Screenshot {
+        #[arg(long)]
+        window: Option<i64>,
+        /// x,y,WxH
+        #[arg(long, value_parser = parse_region)]
+        region: Option<Rect>,
+        #[arg(long)]
+        scale: Option<f64>,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Save a full-resolution crop around a point.
+    Zoom {
+        x: i32,
+        y: i32,
+        #[arg(long, value_parser = parse_size, default_value = "400x300")]
+        size: (u32, u32),
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Mouse actions, in screen pixels.
+    Pointer {
+        #[command(subcommand)]
+        action: PointerCmd,
+    },
+    /// Keyboard actions.
+    Keyboard {
+        #[command(subcommand)]
+        action: KeyboardCmd,
+    },
+    /// Run a shell command in the hidden desktop and wait for its window.
+    Launch {
+        #[arg(long)]
+        workspace: Option<String>,
+        #[arg(long, default_value_t = 5)]
+        wait: u64,
+        #[arg(trailing_var_arg = true, required = true, allow_hyphen_values = true)]
+        command: Vec<String>,
+    },
+    /// Open a URL in a browser with a fresh profile.
+    Browser {
+        url: String,
+        #[arg(long, value_enum, default_value = "firefox")]
+        kind: Kind,
+    },
+    /// Window control by id.
+    Window {
+        #[command(subcommand)]
+        action: WindowCmd,
+    },
+    /// Wait for a window event: window_new | window_close | window_title | window_focus.
+    WaitFor {
+        event: String,
+        #[arg(long = "match")]
+        matching: Option<String>,
+        #[arg(long, default_value_t = 10)]
+        timeout: u64,
+    },
+    /// Clipboard (needs BACKDESK_CLIPBOARD=1).
+    Clipboard {
+        #[command(subcommand)]
+        action: ClipCmd,
+    },
+    /// Show what was done on the hidden desktop.
+    Journal {
+        #[arg(short, default_value_t = 20)]
+        n: usize,
+    },
+    /// Check dependencies and that a hidden desktop can start.
+    Doctor,
 }
 
-pub fn parse_size(s: &str) -> Result<(u32, u32), String> {
+#[derive(Subcommand)]
+enum PointerCmd {
+    Move { x: i32, y: i32 },
+    Click {
+        x: Option<i32>,
+        y: Option<i32>,
+        #[arg(long, value_enum, default_value = "left")]
+        button: Btn,
+        #[arg(long)]
+        double: bool,
+    },
+    Drag { x: i32, y: i32, to_x: i32, to_y: i32 },
+    Scroll {
+        #[arg(allow_hyphen_values = true)]
+        dy: i32,
+        #[arg(allow_hyphen_values = true)]
+        dx: Option<i32>,
+        #[arg(long, num_args = 2, value_names = ["X", "Y"])]
+        at: Option<Vec<i32>>,
+    },
+}
+
+#[derive(Subcommand)]
+enum KeyboardCmd {
+    Type { text: String },
+    Key { combo: String },
+}
+
+#[derive(Subcommand)]
+enum WindowCmd {
+    Focus { id: i64 },
+    Close { id: i64 },
+    Fullscreen { id: i64 },
+    ToggleFloating { id: i64 },
+    Move { id: i64, workspace: String },
+}
+
+#[derive(Subcommand)]
+enum ClipCmd {
+    Read,
+    Write { text: String },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Btn {
+    Left,
+    Middle,
+    Right,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Kind {
+    Firefox,
+    Chromium,
+}
+
+fn parse_size(s: &str) -> Result<(u32, u32), String> {
     let (w, h) = s.split_once('x').ok_or("expected WxH, e.g. 1536x960")?;
-    let w = w.parse().map_err(|_| "bad width")?;
-    let h = h.parse().map_err(|_| "bad height")?;
-    Ok((w, h))
+    Ok((w.parse().map_err(|_| "bad width")?, h.parse().map_err(|_| "bad height")?))
 }
 
-fn default_size() -> (u32, u32) {
-    std::env::var("BACKDESK_SIZE")
-        .ok()
-        .and_then(|s| parse_size(&s).ok())
-        .unwrap_or((1536, 960))
+fn parse_region(s: &str) -> Result<Rect, String> {
+    let (xy, wh) = s.split_once(',').and_then(|(x, rest)| rest.split_once(',').map(|(y, wh)| ((x, y), wh))).ok_or("expected x,y,WxH")?;
+    let (w, h) = parse_size(wh)?;
+    Ok(Rect {
+        x: xy.0.parse().map_err(|_| "bad x")?,
+        y: xy.1.parse().map_err(|_| "bad y")?,
+        width: w as i32,
+        height: h as i32,
+    })
 }
 
 #[tokio::main]
@@ -54,64 +194,271 @@ async fn main() -> ExitCode {
         Ok(code) => code,
         Err(e) => {
             eprintln!("backdesk: {e:#}");
-            ExitCode::from(1)
+            match e.downcast_ref::<DesktopError>() {
+                Some(DesktopError::Refused(_)) => ExitCode::from(3),
+                _ => ExitCode::from(1),
+            }
         }
     }
 }
 
-async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
-    match cli.cmd {
-        None => {
-            serve().await?;
+fn print_act(r: &ActResult, json: bool) {
+    if json {
+        println!("{}", serde_json::json!({"message": r.message, "state": r.state}));
+    } else {
+        println!("{}", r.message);
+        if let Some(s) = &r.state {
+            println!("{}", serde_json::to_string_pretty(s).unwrap_or_default());
         }
-        Some(Cmd::Start { size }) => {
-            let info = session::start(size, "cli").await?;
+    }
+}
+
+fn save_png(png: &[u8], out: Option<PathBuf>) -> anyhow::Result<PathBuf> {
+    let path = out.unwrap_or_else(|| {
+        let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+        PathBuf::from(format!("backdesk-{ts}.png"))
+    });
+    std::fs::write(&path, png).with_context(|| format!("writing {}", path.display()))?;
+    Ok(path)
+}
+
+async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
+    let json = cli.json;
+    let Some(cmd) = cli.cmd else {
+        serve().await?;
+        return Ok(ExitCode::SUCCESS);
+    };
+    let d = Desktop::new("cli").await?;
+    match cmd {
+        Cmd::Start { size } => {
+            let info = session::start(size.unwrap_or_else(backdesk::desktop::default_size), "cli").await?;
             println!("{}", serde_json::to_string_pretty(&info)?);
         }
-        Some(Cmd::Stop) => {
+        Cmd::Stop => {
             let was = session::stop().await?;
-            println!("{}", if was { "stopped" } else { "not running (halted)" });
+            println!("{}", if was { "stopped" } else { "not running (stays stopped until `backdesk start`)" });
         }
-        Some(Cmd::Status) => match session::attach().await? {
+        Cmd::Status => match session::attach().await? {
             Some(info) => println!("{}", serde_json::to_string_pretty(&info)?),
             None => {
                 println!("{}", if session::halted() { "stopped by user" } else { "not running" });
                 return Ok(ExitCode::from(4));
             }
         },
-        Some(Cmd::Env) => {
-            let info = attach_or_start().await?;
+        Cmd::Env => {
+            let info = d.session().await?;
             let parent = std::env::vars().collect();
             let mut env: Vec<_> = backdesk::env::build_child_env(&parent, &info.env).into_iter().collect();
             env.sort();
             for (k, v) in env {
-                println!("export {k}='{}'", v.replace('\'', r"'\''"));
+                println!("export {k}={}", sh_quote(&v));
             }
         }
-        Some(Cmd::Run { command }) => {
-            let info = attach_or_start().await?;
+        Cmd::Run { command } => {
+            let info = d.session().await?;
             let status = session::child_command(&info, &command[0], &command[1..])
                 .status()
                 .await
                 .with_context(|| format!("running {}", command[0]))?;
             return Ok(ExitCode::from(status.code().unwrap_or(1) as u8));
         }
+        Cmd::Desktop => {
+            let s = d.desktop_state().await?;
+            if json {
+                println!("{}", serde_json::to_string(&s)?);
+            } else {
+                println!("screen {}x{}, workspace {} focused", s.size.0, s.size.1, s.focused_workspace);
+                for w in &s.windows {
+                    println!(
+                        "{:>5}  ws {:<3} {}{} {:?} {:?} at {},{} {}x{}",
+                        w.id,
+                        w.workspace,
+                        if w.focused { "*" } else { " " },
+                        if w.floating { "f" } else { " " },
+                        w.app_id.as_deref().unwrap_or("-"),
+                        w.title.as_deref().unwrap_or("-"),
+                        w.rect.x,
+                        w.rect.y,
+                        w.rect.width,
+                        w.rect.height
+                    );
+                }
+            }
+        }
+        Cmd::Screenshot { window, region, scale, out } => {
+            let s = d.screenshot(window, region, scale).await?;
+            let p = save_png(&s.png, out)?;
+            println!("{} ({}x{}, scale {}, origin {},{})", p.display(), s.width, s.height, s.scale, s.origin.0, s.origin.1);
+        }
+        Cmd::Zoom { x, y, size, out } => {
+            let s = d.zoom(x, y, size).await?;
+            let p = save_png(&s.png, out)?;
+            println!("{} ({}x{}, origin {},{})", p.display(), s.width, s.height, s.origin.0, s.origin.1);
+        }
+        Cmd::Pointer { action } => {
+            let r = match action {
+                PointerCmd::Move { x, y } => d.pointer_move(x, y, Then::None).await?,
+                PointerCmd::Click { x, y, button, double } => {
+                    let b = match button {
+                        Btn::Left => Button::Left,
+                        Btn::Middle => Button::Middle,
+                        Btn::Right => Button::Right,
+                    };
+                    d.click(x.zip(y), b, double, Then::None).await?
+                }
+                PointerCmd::Drag { x, y, to_x, to_y } => d.drag((x, y), (to_x, to_y), Button::Left, Then::None).await?,
+                PointerCmd::Scroll { dy, dx, at } => {
+                    let at = at.map(|v| (v[0], v[1]));
+                    d.scroll(dy, dx.unwrap_or(0), at, Then::None).await?
+                }
+            };
+            print_act(&r, json);
+        }
+        Cmd::Keyboard { action } => {
+            let r = match action {
+                KeyboardCmd::Type { text } => d.type_text(&text, Then::None).await?,
+                KeyboardCmd::Key { combo } => d.key(&combo, Then::None).await?,
+            };
+            print_act(&r, json);
+        }
+        Cmd::Launch { workspace, wait, command } => {
+            let cmd = command.iter().map(|a| sh_quote(a)).collect::<Vec<_>>().join(" ");
+            let r = d.launch(&cmd, workspace.as_deref(), Duration::from_secs(wait), Then::None).await?;
+            print_act(&r, json);
+        }
+        Cmd::Browser { url, kind } => {
+            let k = match kind {
+                Kind::Firefox => BrowserKind::Firefox,
+                Kind::Chromium => BrowserKind::Chromium,
+            };
+            print_act(&d.browser(&url, k, Then::None).await?, json);
+        }
+        Cmd::Window { action } => {
+            let r = match action {
+                WindowCmd::Focus { id } => d.window("focus", id, None, Then::None).await?,
+                WindowCmd::Close { id } => d.window("close", id, None, Then::None).await?,
+                WindowCmd::Fullscreen { id } => d.window("fullscreen", id, None, Then::None).await?,
+                WindowCmd::ToggleFloating { id } => d.window("toggle_floating", id, None, Then::None).await?,
+                WindowCmd::Move { id, workspace } => d.window("move", id, Some(&workspace), Then::None).await?,
+            };
+            print_act(&r, json);
+        }
+        Cmd::WaitFor { event, matching, timeout } => {
+            let ev: WaitEvent = serde_json::from_value(serde_json::Value::String(event.replace('-', "_")))
+                .context("event must be window_new, window_close, window_title or window_focus")?;
+            match d.wait_for(ev, matching.as_deref(), Duration::from_secs(timeout)).await? {
+                Some(w) => println!("{}", serde_json::to_string(&w)?),
+                None => {
+                    eprintln!("timed out");
+                    return Ok(ExitCode::from(4));
+                }
+            }
+        }
+        Cmd::Clipboard { action } => match action {
+            ClipCmd::Read => print!("{}", d.clipboard_read().await?),
+            ClipCmd::Write { text } => print_act(&d.clipboard_write(&text).await?, json),
+        },
+        Cmd::Journal { n } => {
+            let text = std::fs::read_to_string(d.journal_path()).unwrap_or_default();
+            let lines: Vec<&str> = text.lines().collect();
+            for l in &lines[lines.len().saturating_sub(n)..] {
+                if json {
+                    println!("{l}");
+                    continue;
+                }
+                let v: serde_json::Value = serde_json::from_str(l).unwrap_or_default();
+                let age = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs_f64())
+                    .unwrap_or(0.0)
+                    - v["ts"].as_f64().unwrap_or(0.0);
+                println!(
+                    "{:>7.0}s ago  {} {:<9} {}  {}",
+                    age,
+                    if v["ok"] == true { "ok " } else { "ERR" },
+                    v["tool"].as_str().unwrap_or("?"),
+                    v["args"],
+                    v["detail"].as_str().unwrap_or("")
+                );
+            }
+        }
+        Cmd::Doctor => return doctor().await,
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn on_path(bin: &str) -> bool {
+    std::env::split_paths(&std::env::var("PATH").unwrap_or_default()).any(|d| d.join(bin).is_file())
+}
+
+async fn doctor() -> anyhow::Result<ExitCode> {
+    let mut ok = true;
+    let required = [
+        ("sway", "sway"),
+        ("grim", "grim"),
+        ("wtype", "wtype"),
+        ("dbus-run-session", "dbus"),
+        ("systemd-run", "systemd"),
+        ("wl-copy", "wl-clipboard"),
+        ("foot", "foot"),
+    ];
+    for (bin, pkg) in required {
+        if on_path(bin) {
+            println!("✓ {bin}");
+        } else {
+            ok = false;
+            println!("✗ {bin} missing — sudo apt install {pkg}");
+        }
+    }
+    for (bin, note) in [("firefox", "browser tool, kind=firefox"), ("chromium", "browser tool, kind=chromium")] {
+        println!("{} {bin} (optional: {note})", if on_path(bin) { "✓" } else { "·" });
+    }
+    let sysd = tokio::process::Command::new("systemctl").args(["--user", "is-system-running"]).output().await;
+    match sysd {
+        Ok(o) if !o.stdout.is_empty() => println!("✓ systemd user manager ({})", String::from_utf8_lossy(&o.stdout).trim()),
+        _ => {
+            ok = false;
+            println!("✗ systemd user manager not reachable");
+        }
+    }
+    if ok {
+        // Throwaway session in a temp dir, so a real session is never touched.
+        let dir = std::env::temp_dir().join(format!("backdesk-doctor-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let out = tokio::process::Command::new(std::env::current_exe()?)
+            .args(["screenshot", "--out"])
+            .arg(dir.join("shot.png"))
+            .env("BACKDESK_RUNTIME_DIR", &dir)
+            .env("BACKDESK_SIZE", "640x480")
+            .output()
+            .await?;
+        let _ = tokio::process::Command::new(std::env::current_exe()?)
+            .arg("stop")
+            .env("BACKDESK_RUNTIME_DIR", &dir)
+            .output()
+            .await;
+        if out.status.success() {
+            println!("✓ hidden desktop starts, screenshots work, and stops");
+        } else {
+            ok = false;
+            println!("✗ test desktop failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    Ok(if ok { ExitCode::SUCCESS } else { ExitCode::from(1) })
 }
 
 /// Runs the MCP server on stdio until the client disconnects or we're signalled,
 /// then stops the desktop if this server started it.
 async fn serve() -> anyhow::Result<()> {
     use rmcp::ServiceExt;
-    use std::sync::Arc;
     use tokio::signal::unix::{SignalKind, signal};
 
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_env_filter(tracing_subscriber::EnvFilter::from_env("BACKDESK_LOG"))
         .init();
-    let desktop = Arc::new(backdesk::desktop::Desktop::new(&format!("mcp:{}", std::process::id())).await?);
+    let desktop = Arc::new(Desktop::new(&format!("mcp:{}", std::process::id())).await?);
     let server = backdesk::mcp::BackdeskServer::new(desktop.clone());
     let running = server.serve(rmcp::transport::stdio()).await?;
     let mut term = signal(SignalKind::terminate())?;
@@ -122,14 +469,4 @@ async fn serve() -> anyhow::Result<()> {
         _ = int.recv() => {}
     }
     desktop.shutdown().await
-}
-
-async fn attach_or_start() -> anyhow::Result<session::SessionInfo> {
-    if let Some(info) = session::attach().await? {
-        return Ok(info);
-    }
-    if session::halted() {
-        anyhow::bail!("the hidden desktop was stopped by the user; run `backdesk start` first");
-    }
-    session::start(default_size(), "cli").await
 }

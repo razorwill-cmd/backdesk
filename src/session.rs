@@ -196,10 +196,11 @@ async fn launch(size: (u32, u32), started_by: &str) -> anyhow::Result<SessionInf
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
-    // Sway hands its children WAYLAND_DISPLAY and the private bus address.
+    // Sway hands its children WAYLAND_DISPLAY, the private bus address and (if it
+    // runs Xwayland) its own DISPLAY. printf always writes three lines.
     let tmp = dir.join("bus.tmp");
     let probe = format!(
-        "exec printenv WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS > '{}' && mv '{}' '{}'",
+        "exec printf '%s\\n' \"$WAYLAND_DISPLAY\" \"$DBUS_SESSION_BUS_ADDRESS\" \"$DISPLAY\" > '{}' && mv '{}' '{}'",
         tmp.display(),
         tmp.display(),
         bus.display()
@@ -209,7 +210,7 @@ async fn launch(size: (u32, u32), started_by: &str) -> anyhow::Result<SessionInf
     let lines = loop {
         if let Ok(s) = fs::read_to_string(&bus) {
             let l: Vec<String> = s.lines().map(str::to_string).collect();
-            if l.len() >= 2 {
+            if l.len() >= 3 {
                 break l;
             }
         }
@@ -231,6 +232,7 @@ async fn launch(size: (u32, u32), started_by: &str) -> anyhow::Result<SessionInf
             wayland_display: lines[0].clone(),
             swaysock: sock,
             dbus_address: lines[1].clone(),
+            x_display: Some(lines[2].clone()).filter(|d| !d.is_empty()),
         },
         pid,
         size,

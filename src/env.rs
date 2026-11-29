@@ -15,6 +15,9 @@ pub struct SessionEnv {
     pub wayland_display: String,
     pub swaysock: PathBuf,
     pub dbus_address: String,
+    /// Sway's own Xwayland display, if it has one. Never the user's.
+    #[serde(default)]
+    pub x_display: Option<String>,
 }
 
 /// Variables copied from the parent when present.
@@ -52,6 +55,9 @@ pub fn build_child_env(
     env.insert("DBUS_SESSION_BUS_ADDRESS".into(), s.dbus_address.clone());
     env.insert("XDG_SESSION_TYPE".into(), "wayland".into());
     env.insert("XDG_CURRENT_DESKTOP".into(), "sway".into());
+    if let Some(x) = &s.x_display {
+        env.insert("DISPLAY".into(), x.clone());
+    }
     env
 }
 
@@ -64,6 +70,7 @@ mod tests {
             wayland_display: "wayland-7".into(),
             swaysock: PathBuf::from("/run/user/1000/backdesk/sway.sock"),
             dbus_address: "unix:path=/tmp/dbus-hidden".into(),
+            x_display: None,
         }
     }
 
@@ -95,6 +102,13 @@ mod tests {
         assert_eq!(e["WAYLAND_DISPLAY"], "wayland-7");
         assert_eq!(e["DBUS_SESSION_BUS_ADDRESS"], "unix:path=/tmp/dbus-hidden");
         assert_eq!(e["XDG_CURRENT_DESKTOP"], "sway");
+    }
+
+    #[test]
+    fn uses_sessions_own_x_display() {
+        let p = parent(&[("DISPLAY", ":1")]);
+        let s = SessionEnv { x_display: Some(":2".into()), ..session() };
+        assert_eq!(build_child_env(&p, &s)["DISPLAY"], ":2");
     }
 
     #[test]

@@ -117,7 +117,10 @@ async fn child_env_is_isolated() {
         .collect();
     assert_eq!(env["WAYLAND_DISPLAY"], info.env.wayland_display);
     assert_eq!(env["DBUS_SESSION_BUS_ADDRESS"], info.env.dbus_address);
-    assert!(!env.contains_key("DISPLAY"));
+    assert_eq!(env.get("DISPLAY"), info.env.x_display.as_ref());
+    if let Ok(user) = std::env::var("DISPLAY") {
+        assert_ne!(env.get("DISPLAY"), Some(&user));
+    }
     assert_ne!(
         Some(&env["DBUS_SESSION_BUS_ADDRESS"]),
         std::env::var("DBUS_SESSION_BUS_ADDRESS").ok().as_ref()
