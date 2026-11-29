@@ -1,0 +1,6 @@
+{"ts": 100.0, "tool": "launch", "args": {}, "ok": true, "detail": "x"}
+{"ts": 101.0, "tool": "pointer", "args": {"action": "click"}, "ok": true, "detail": "x", "changed": true}
+{"ts": 102.0, "tool": "pointer", "args": {"action": "click"}, "ok": true, "detail": "x", "changed": false}
+{"ts": 103.0, "tool": "keyboard", "args": {"text": "hi"}, "ok": true, "detail": "x", "changed": true}
+{"ts": 104.0, "tool": "keyboard", "args": {"key": "BackSpace"}, "ok": true, "detail": "x", "changed": true}
+{"ts": 110.5, "tool": "window", "args": {"action": "close"}, "ok": false, "detail": "no window"}

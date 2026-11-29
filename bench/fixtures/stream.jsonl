@@ -1,0 +1,11 @@
+{"type": "system", "subtype": "init"}
+{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "ToolSearch", "input": {}}]}}
+{"type": "user"}
+{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "mcp__backdesk__browser", "input": {}}, {"type": "tool_use", "name": "mcp__backdesk__screenshot", "input": {}}]}}
+{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "mcp__backdesk__pointer", "input": {}}]}}
+{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "mcp__backdesk__pointer", "input": {}}, {"type": "tool_use", "name": "mcp__backdesk__keyboard", "input": {}}]}}
+{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "mcp__backdesk__keyboard", "input": {}}]}}
+{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "mcp__backdesk__window", "input": {}}, {"type": "tool_use", "name": "mcp__backdesk__screenshot", "input": {}}]}}
+{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "mcp__backdesk__desktop", "input": {}}]}}
+{"type": "assistant", "message": {"content": [{"type": "text", "text": "DONE 7"}]}}
+{"type": "result", "subtype": "success", "total_cost_usd": 0.12, "num_turns": 9, "duration_ms": 15000, "result": "DONE 7"}
