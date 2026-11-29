@@ -128,8 +128,13 @@ def run_one(task, n, outdir, timeout=300, model=DEFAULT_MODEL):
     m = metrics.from_run(_read_jsonl(journal), stream)
     model = next((e.get("model") for e in stream if e.get("type") == "system" and e.get("subtype") == "init"), model)
     infra_error = None
+    api_error = next((e for e in stream if e.get("type") == "result" and e.get("is_error")
+                      and e.get("api_error_status")), None)
+    if api_error:  # Claude itself was unavailable (usage limit, overload): not the agent's fault
+        kind = "usage limit" if "limit" in str(api_error.get("api_error", "")) + str(api_error.get("result", "")) else "API error"
+        infra_error = f"Claude {kind}: {api_error.get('result') or api_error.get('api_error')}"
     try:
-        if checks.login_throttled(since, ua):
+        if not infra_error and checks.login_throttled(since, ua):
             infra_error = "the app's login rate limit refused the sign-in (HTTP 429)"
     except Exception as e:
         infra_error = f"could not read the app's access log: {e}"

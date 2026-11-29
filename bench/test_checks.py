@@ -141,3 +141,21 @@ class ResetTests(unittest.TestCase):
             run.reset()
         self.assertIn(["docker", "restart", run.BACKEND], calls)
         self.assertEqual(ready.call_count, 2)
+
+
+class UsageLimitTests(unittest.TestCase):
+    def test_claude_usage_limit_is_infra_error(self):
+        import os
+        import tempfile
+        from bench.tasks import Task
+        event = json.dumps({"type": "result", "is_error": True, "api_error_status": 429,
+                            "api_error": "usage_limit_reached", "result": "You've hit your 5-hour limit"})
+        task = Task("t", "do it", {"kind": "sql_count", "sql": "SELECT 0", "expect": 1})
+        with tempfile.TemporaryDirectory() as out, \
+                mock.patch.object(run, "reset"), \
+                mock.patch.object(run.db, "query", return_value=[]), \
+                mock.patch.object(run.checks, "login_throttled", return_value=False), \
+                mock.patch.object(run, "claude_cmd", return_value=["echo", event]):
+            r = run.run_one(task, 1, out, timeout=10)
+        self.assertIn("usage limit", r["infra_error"])
+        self.assertIsNone(r["success"])
