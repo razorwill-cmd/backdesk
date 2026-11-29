@@ -1,0 +1,63 @@
+# Benchmark tasks. Every attempt gets a unique {marker}; anything a task creates
+# carries it, so leftovers from one attempt can't make another one pass.
+# Check kinds:
+#   http      — a request in the app's web-server log during the attempt
+#               (method, path prefix, status prefix)
+#   dark      — the final screen is mostly dark (theme is stored in the browser only)
+#   sql_equals / sql_count — a query's single value
+#   answer_sql — the agent's final message contains the query's value
+#   all       — every sub-check in `checks`
+
+[[task]]
+id = "sign_in"
+prompt = "Sign in to the app as the test account."
+check = { kind = "http", method = "POST", path = "/api/auth/login", status = "200" }
+
+[[task]]
+id = "dark_theme"
+prompt = "Sign in, then in Settings set the Appearance theme to Dark."
+check = { kind = "all", checks = [
+  { kind = "http", method = "POST", path = "/api/auth/login", status = "200" },
+  { kind = "dark" },
+] }
+
+[[task]]
+id = "avatar"
+prompt = "Sign in, then on your Profile page change your avatar to the one named Tide and save."
+check = { kind = "sql_equals", sql = "SELECT avatar FROM users WHERE email = 'claude-test@example.com'", expect = "avatar03" }
+
+[[task]]
+id = "write_note"
+prompt = "Sign in, then in Notes create a note titled 'bench note {marker}' with the text 'written by the benchmark'."
+check = { kind = "sql_count", sql = "SELECT COUNT(*) FROM notes n JOIN users u ON u.id = n.userId WHERE u.email = 'claude-test@example.com' AND n.title = 'bench note {marker}'", expect = 1 }
+
+[[task]]
+id = "invite_roundtrip"
+prompt = "Sign in, open the Admin page, create an invite link with the note 'bench-{marker}', check that it appears in the list, then delete it."
+check = { kind = "all", checks = [
+  { kind = "http", method = "POST", path = "/api/admin/invites", status = "201" },
+  { kind = "http", method = "DELETE", path = "/api/admin/invites/", status = "204" },
+  { kind = "sql_count", sql = "SELECT COUNT(*) FROM signup_invites WHERE note = 'bench-{marker}'", expect = 0 },
+] }
+
+[[task]]
+id = "admin_read"
+prompt = "Sign in, open the Admin page and tell me how many invite links are listed there. Answer with just the number after DONE."
+check = { kind = "answer_sql", sql = "SELECT COUNT(*) FROM signup_invites" }
+
+[[task]]
+id = "sign_out"
+prompt = "Sign in, then sign out."
+check = { kind = "all", checks = [
+  { kind = "http", method = "POST", path = "/api/auth/login", status = "200" },
+  { kind = "http", method = "POST", path = "/api/auth/logout", status = "2" },
+] }
+
+[[task]]
+id = "chain"
+prompt = "Sign in, create a note titled 'bench note {marker}' with the text 'chain', switch the theme to Dark in Settings, then sign out."
+check = { kind = "all", checks = [
+  { kind = "sql_count", sql = "SELECT COUNT(*) FROM notes n JOIN users u ON u.id = n.userId WHERE u.email = 'claude-test@example.com' AND n.title = 'bench note {marker}'", expect = 1 },
+  { kind = "http", method = "POST", path = "/api/auth/logout", status = "2" },
+  { kind = "dark" },
+] }

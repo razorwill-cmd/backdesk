@@ -1,2 +1,4 @@
 /target
 /.superpowers
+/bench/results/
+__pycache__/
