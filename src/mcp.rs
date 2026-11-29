@@ -1,0 +1,349 @@
+//! The MCP surface: tool definitions mapped onto [`Desktop`].
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use base64::Engine;
+use rmcp::handler::server::tool::ToolRouter;
+use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
+use rmcp::{ErrorData, ServerHandler, tool, tool_handler, tool_router};
+use schemars::JsonSchema;
+use serde::Deserialize;
+
+use crate::capture::Shot;
+use crate::desktop::{ActResult, BrowserKind, Desktop, Then};
+use crate::input::Button;
+use crate::sway::{Rect, WaitEvent};
+
+pub const INSTRUCTIONS: &str = "backdesk is your private, invisible desktop (headless Sway). It is isolated from the user's screen. Start GUI programs only with the launch or browser tools, or from the shell with `backdesk run -- <cmd>`; never start GUI programs directly from the shell — they would open on the user's real screen. Coordinates are screen pixels of the hidden desktop.";
+
+/// Tools that only observe; the only ones offered in read-only mode.
+pub const OBSERVE_TOOLS: [&str; 4] = ["desktop", "screenshot", "zoom", "wait_for"];
+
+type ToolResult = Result<CallToolResult, ErrorData>;
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct Empty {}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RegionArg {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ScreenshotArgs {
+    /// Capture just this window (id from the desktop tool).
+    pub window_id: Option<i64>,
+    /// Capture just this region, in screen pixels.
+    pub region: Option<RegionArg>,
+    /// Downscale factor (0-1). Larger screens are downscaled automatically.
+    pub scale: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ZoomArgs {
+    pub x: i32,
+    pub y: i32,
+    /// Default 400.
+    pub width: Option<u32>,
+    /// Default 300.
+    pub height: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct WaitArgs {
+    pub event: WaitEvent,
+    /// Only windows whose app_id or title contains this (case-insensitive).
+    #[serde(rename = "match")]
+    pub matching: Option<String>,
+    /// Default 10.
+    pub timeout_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PointerAction {
+    Move,
+    Click,
+    DoubleClick,
+    Drag,
+    Scroll,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PointerArgs {
+    pub action: PointerAction,
+    /// Target (move, click, drag start, scroll position).
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    /// Drag end.
+    pub to_x: Option<i32>,
+    pub to_y: Option<i32>,
+    /// left (default) | middle | right
+    pub button: Option<Button>,
+    /// Scroll notches: positive = down.
+    pub dy: Option<i32>,
+    /// Scroll notches: positive = right.
+    pub dx: Option<i32>,
+    /// What to return after acting: none (default) | desktop | screenshot.
+    pub then: Option<Then>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct KeyboardArgs {
+    /// Text to type literally.
+    pub text: Option<String>,
+    /// A key or combo, e.g. "Return", "ctrl+l", "super+shift+q". Give text or key, not both.
+    pub key: Option<String>,
+    pub then: Option<Then>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct LaunchArgs {
+    /// Shell command, run inside the hidden desktop.
+    pub command: String,
+    pub workspace: Option<String>,
+    /// Seconds to wait for its first window (default 5; 0 = don't wait).
+    pub wait_secs: Option<u64>,
+    pub then: Option<Then>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct BrowserArgs {
+    pub url: String,
+    /// firefox (default) | chromium. Always a fresh throwaway profile.
+    pub kind: Option<BrowserKind>,
+    pub then: Option<Then>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowAction {
+    Focus,
+    Move,
+    Close,
+    Fullscreen,
+    ToggleFloating,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct WindowArgs {
+    pub action: WindowAction,
+    pub id: i64,
+    /// Target workspace for move.
+    pub workspace: Option<String>,
+    pub then: Option<Then>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClipboardAction {
+    Read,
+    Write,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ClipboardArgs {
+    pub action: ClipboardAction,
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlAction {
+    Start,
+    Stop,
+    Reset,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ControlArgs {
+    pub action: ControlAction,
+}
+
+fn err(e: anyhow::Error) -> CallToolResult {
+    CallToolResult::error(vec![ContentBlock::text(format!("{e:#}"))])
+}
+
+pub fn shot_content(s: &Shot) -> Vec<ContentBlock> {
+    vec![
+        ContentBlock::image(base64::engine::general_purpose::STANDARD.encode(&s.png), "image/png"),
+        ContentBlock::text(format!(
+            "{}x{} image, scale {}, origin ({}, {}); screen = origin + image/scale",
+            s.width, s.height, s.scale, s.origin.0, s.origin.1
+        )),
+    ]
+}
+
+fn act_content(r: ActResult) -> CallToolResult {
+    let mut c = vec![ContentBlock::text(r.message)];
+    if let Some(state) = r.state {
+        c.push(ContentBlock::text(serde_json::to_string_pretty(&state).unwrap_or_default()));
+    }
+    if let Some(shot) = r.shot {
+        c.extend(shot_content(&shot));
+    }
+    CallToolResult::success(c)
+}
+
+fn done(r: anyhow::Result<ActResult>) -> ToolResult {
+    Ok(r.map(act_content).unwrap_or_else(err))
+}
+
+fn need(v: Option<i32>, what: &str) -> anyhow::Result<i32> {
+    v.ok_or_else(|| anyhow::anyhow!("missing {what}"))
+}
+
+#[derive(Clone)]
+pub struct BackdeskServer {
+    desktop: Arc<Desktop>,
+    tool_router: ToolRouter<Self>,
+}
+
+#[tool_router]
+impl BackdeskServer {
+    pub fn new(desktop: Arc<Desktop>) -> BackdeskServer {
+        let mut tool_router = Self::tool_router();
+        if desktop.readonly() {
+            let all: Vec<String> = tool_router.list_all().into_iter().map(|t| t.name.to_string()).collect();
+            for name in all.iter().filter(|n| !OBSERVE_TOOLS.contains(&n.as_str())) {
+                tool_router.remove_route(name);
+            }
+        }
+        BackdeskServer { desktop, tool_router }
+    }
+
+    #[tool(description = "The hidden desktop's state: screen size, workspaces, windows (id, app_id, title, pid, workspace, rect, focused, floating).")]
+    async fn desktop(&self, Parameters(_): Parameters<Empty>) -> ToolResult {
+        Ok(match self.desktop.desktop_state().await {
+            Ok(s) => CallToolResult::success(vec![ContentBlock::text(
+                serde_json::to_string_pretty(&s).unwrap_or_default(),
+            )]),
+            Err(e) => err(e),
+        })
+    }
+
+    #[tool(description = "Screenshot of the hidden desktop (whole screen, one window, or a region). Returns a PNG and its scale/origin.")]
+    async fn screenshot(&self, Parameters(a): Parameters<ScreenshotArgs>) -> ToolResult {
+        let region = a.region.map(|r| Rect { x: r.x, y: r.y, width: r.width, height: r.height });
+        Ok(match self.desktop.screenshot(a.window_id, region, a.scale).await {
+            Ok(s) => CallToolResult::success(shot_content(&s)),
+            Err(e) => err(e),
+        })
+    }
+
+    #[tool(description = "Full-resolution crop around a point, for reading small text.")]
+    async fn zoom(&self, Parameters(a): Parameters<ZoomArgs>) -> ToolResult {
+        let size = (a.width.unwrap_or(400), a.height.unwrap_or(300));
+        Ok(match self.desktop.zoom(a.x, a.y, size).await {
+            Ok(s) => CallToolResult::success(shot_content(&s)),
+            Err(e) => err(e),
+        })
+    }
+
+    #[tool(description = "Wait for a window event (window_new, window_close, window_title, window_focus), optionally matching app_id/title.")]
+    async fn wait_for(&self, Parameters(a): Parameters<WaitArgs>) -> ToolResult {
+        let timeout = Duration::from_secs(a.timeout_secs.unwrap_or(10));
+        Ok(match self.desktop.wait_for(a.event, a.matching.as_deref(), timeout).await {
+            Ok(Some(w)) => CallToolResult::success(vec![ContentBlock::text(
+                serde_json::to_string_pretty(&w).unwrap_or_default(),
+            )]),
+            Ok(None) => CallToolResult::success(vec![ContentBlock::text("timed out; no matching event")]),
+            Err(e) => err(e),
+        })
+    }
+
+    #[tool(description = "Mouse: move, click, double_click, drag (x,y → to_x,to_y) or scroll (dy/dx notches) in screen pixels.")]
+    async fn pointer(&self, Parameters(a): Parameters<PointerArgs>) -> ToolResult {
+        let then = a.then.unwrap_or_default();
+        let button = a.button.unwrap_or_default();
+        let at = a.x.zip(a.y);
+        let d = &self.desktop;
+        done(match a.action {
+            PointerAction::Move => match at {
+                Some((x, y)) => d.pointer_move(x, y, then).await,
+                None => Err(anyhow::anyhow!("move needs x and y")),
+            },
+            PointerAction::Click => d.click(at, button, false, then).await,
+            PointerAction::DoubleClick => d.click(at, button, true, then).await,
+            PointerAction::Drag => match (need(a.x, "x"), need(a.y, "y"), need(a.to_x, "to_x"), need(a.to_y, "to_y")) {
+                (Ok(x), Ok(y), Ok(tx), Ok(ty)) => d.drag((x, y), (tx, ty), button, then).await,
+                _ => Err(anyhow::anyhow!("drag needs x, y, to_x and to_y")),
+            },
+            PointerAction::Scroll => d.scroll(a.dy.unwrap_or(0), a.dx.unwrap_or(0), at, then).await,
+        })
+    }
+
+    #[tool(description = "Keyboard: type `text` literally, or press `key` (e.g. Return, ctrl+l, super+shift+q).")]
+    async fn keyboard(&self, Parameters(a): Parameters<KeyboardArgs>) -> ToolResult {
+        let then = a.then.unwrap_or_default();
+        done(match (a.text, a.key) {
+            (Some(t), None) => self.desktop.type_text(&t, then).await,
+            (None, Some(k)) => self.desktop.key(&k, then).await,
+            _ => Err(anyhow::anyhow!("give exactly one of text or key")),
+        })
+    }
+
+    #[tool(description = "Run a shell command inside the hidden desktop and wait for its first window.")]
+    async fn launch(&self, Parameters(a): Parameters<LaunchArgs>) -> ToolResult {
+        let wait = Duration::from_secs(a.wait_secs.unwrap_or(5));
+        done(self.desktop.launch(&a.command, a.workspace.as_deref(), wait, a.then.unwrap_or_default()).await)
+    }
+
+    #[tool(description = "Open a URL in a browser on the hidden desktop, with a fresh throwaway profile.")]
+    async fn browser(&self, Parameters(a): Parameters<BrowserArgs>) -> ToolResult {
+        done(self.desktop.browser(&a.url, a.kind.unwrap_or_default(), a.then.unwrap_or_default()).await)
+    }
+
+    #[tool(description = "Window control by id: focus, move (to workspace), close, fullscreen, toggle_floating.")]
+    async fn window(&self, Parameters(a): Parameters<WindowArgs>) -> ToolResult {
+        let action = match a.action {
+            WindowAction::Focus => "focus",
+            WindowAction::Move => "move",
+            WindowAction::Close => "close",
+            WindowAction::Fullscreen => "fullscreen",
+            WindowAction::ToggleFloating => "toggle_floating",
+        };
+        done(self.desktop.window(action, a.id, a.workspace.as_deref(), a.then.unwrap_or_default()).await)
+    }
+
+    #[tool(description = "Read or write the hidden desktop's clipboard (needs BACKDESK_CLIPBOARD=1).")]
+    async fn clipboard(&self, Parameters(a): Parameters<ClipboardArgs>) -> ToolResult {
+        Ok(match a.action {
+            ClipboardAction::Read => match self.desktop.clipboard_read().await {
+                Ok(t) => CallToolResult::success(vec![ContentBlock::text(t)]),
+                Err(e) => err(e),
+            },
+            ClipboardAction::Write => match a.text {
+                Some(t) => self.desktop.clipboard_write(&t).await.map(act_content).unwrap_or_else(err),
+                None => err(anyhow::anyhow!("write needs text")),
+            },
+        })
+    }
+
+    #[tool(description = "Start, stop (stays stopped until start), or reset (fresh empty desktop) the hidden desktop.")]
+    async fn desktop_control(&self, Parameters(a): Parameters<ControlArgs>) -> ToolResult {
+        let r = match a.action {
+            ControlAction::Start => self.desktop.start().await.map(|i| format!("running ({})", i.unit)),
+            ControlAction::Stop => self.desktop.stop().await.map(|_| "stopped".to_string()),
+            ControlAction::Reset => self.desktop.reset().await.map(|i| format!("reset ({})", i.unit)),
+        };
+        Ok(match r {
+            Ok(m) => CallToolResult::success(vec![ContentBlock::text(m)]),
+            Err(e) => err(e),
+        })
+    }
+}
+
+#[tool_handler(router = self.tool_router)]
+impl ServerHandler for BackdeskServer {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new("backdesk", env!("CARGO_PKG_VERSION")))
+            .with_instructions(INSTRUCTIONS)
+    }
+}

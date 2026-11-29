@@ -62,7 +62,7 @@ async fn main() -> ExitCode {
 async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     match cli.cmd {
         None => {
-            anyhow::bail!("MCP server not built yet");
+            serve().await?;
         }
         Some(Cmd::Start { size }) => {
             let info = session::start(size, "cli").await?;
@@ -98,6 +98,30 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Runs the MCP server on stdio until the client disconnects or we're signalled,
+/// then stops the desktop if this server started it.
+async fn serve() -> anyhow::Result<()> {
+    use rmcp::ServiceExt;
+    use std::sync::Arc;
+    use tokio::signal::unix::{SignalKind, signal};
+
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_env_filter(tracing_subscriber::EnvFilter::from_env("BACKDESK_LOG"))
+        .init();
+    let desktop = Arc::new(backdesk::desktop::Desktop::new(&format!("mcp:{}", std::process::id())).await?);
+    let server = backdesk::mcp::BackdeskServer::new(desktop.clone());
+    let running = server.serve(rmcp::transport::stdio()).await?;
+    let mut term = signal(SignalKind::terminate())?;
+    let mut int = signal(SignalKind::interrupt())?;
+    tokio::select! {
+        _ = running.waiting() => {}
+        _ = term.recv() => {}
+        _ = int.recv() => {}
+    }
+    desktop.shutdown().await
 }
 
 async fn attach_or_start() -> anyhow::Result<session::SessionInfo> {
