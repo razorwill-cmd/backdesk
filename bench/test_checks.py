@@ -124,3 +124,20 @@ class RunTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ResetTests(unittest.TestCase):
+    def test_reset_restarts_backend_and_waits_until_ready(self):
+        calls = []
+
+        def fake_run(cmd, **kw):
+            calls.append(cmd)
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        with mock.patch("subprocess.run", side_effect=fake_run), \
+                mock.patch.object(run.db, "query", return_value=[]), \
+                mock.patch.object(run, "_backend_ready", side_effect=[False, True]) as ready, \
+                mock.patch("time.sleep"):
+            run.reset()
+        self.assertIn(["docker", "restart", run.BACKEND], calls)
+        self.assertEqual(ready.call_count, 2)

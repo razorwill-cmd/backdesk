@@ -39,9 +39,31 @@ def _env():
     return {**os.environ, **bench_env()}
 
 
+BACKEND = "learning-with-ai-backend-1"
+APP_URL = "http://localhost:8095"
+
+
+def _backend_ready():
+    """The app answers API requests again (through nginx, like the browser)."""
+    import urllib.request
+    try:
+        with urllib.request.urlopen(APP_URL + "/api/auth/signup", timeout=3) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
 def reset():
+    """Fresh state for one attempt: app data, the app's in-memory login rate limit
+    (by restarting its backend — the user chose this), and the hidden desktop."""
     for sql in tasks.RESET_SQL:
         db.query(sql)
+    subprocess.run(["docker", "restart", BACKEND], capture_output=True, timeout=180, check=True)
+    deadline = time.monotonic() + 120
+    while not _backend_ready():
+        if time.monotonic() > deadline:
+            raise RuntimeError("the app's backend did not come back after restart")
+        time.sleep(1)
     subprocess.run([BACKDESK, "stop"], env=_env(), capture_output=True, timeout=60)
     subprocess.run([BACKDESK, "start"], env=_env(), capture_output=True, timeout=60, check=True)
 
