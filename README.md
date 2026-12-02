@@ -66,6 +66,7 @@ backdesk keyboard key ctrl+l
 backdesk run -- npx playwright test --headed   # any command, inside the hidden desktop
 eval "$(backdesk env)"               # or point your shell at it
 backdesk journal                     # what was done
+backdesk watch                       # watch it live, in a viewer on your screen
 backdesk stop                        # emergency stop
 ```
 
@@ -74,22 +75,23 @@ go through `launch`, `browser` or `backdesk run`.
 
 ### Watching it live
 
-You can view the hidden desktop at any time with a VNC viewer such as TigerVNC: what
-Claude does shows up as it happens. The VNC server runs inside the hidden desktop, on
-this computer only.
+You can view the hidden desktop at any time: what Claude does shows up as it happens.
 
 ```sh
-sudo apt install wayvnc tigervnc-viewer                # once
-backdesk run -- wayvnc 127.0.0.1 5901                  # in its own terminal; runs until stopped
-vncviewer -ViewOnly -RemoteResize=0 127.0.0.1:5901     # the live view
-pkill wayvnc                                           # when you're done
+sudo apt install wayvnc tigervnc-viewer   # once
+backdesk watch                            # close the viewer (or Ctrl+C) to stop
 ```
 
-- `-ViewOnly` only watches. Without it, your clicks and typing go into the hidden
-  desktop too, which can get in Claude's way.
-- `-RemoteResize=0` keeps the desktop its own size when you resize the viewer window.
-- wayvnc listens on `127.0.0.1` only, with no password, so any program you run on this
-  computer could connect. Don't give it another address.
+`backdesk watch` starts a VNC server (wayvnc) inside the hidden desktop and opens
+TigerVNC's viewer on your own screen. When the viewer closes, the server stops.
+
+- It is view only. `backdesk watch --control` lets your mouse and keyboard reach the
+  hidden desktop too, which can get in Claude's way.
+- The server listens on `127.0.0.1` only, with no password, so any program you run on
+  this computer could connect while it runs. `--port` picks another port (default 5901).
+  A VNC server already running on that port is used as it is, and left running.
+- Run it from an ordinary terminal. From a shell pointed at the hidden desktop
+  (`backdesk env`), the viewer would open inside it where nobody sees it, so it refuses.
 
 ## Secrets
 
@@ -150,8 +152,6 @@ Ordered by expected gain, each measured against the baseline:
 4. **Changed-region crops** — smaller images after each action.
 5. **Recipes** — reuse action sequences that worked.
 6. **Desktop-app element trees** through the accessibility service.
-
-Also planned: `backdesk watch`, the live view above in one command.
 
 ## Development
 

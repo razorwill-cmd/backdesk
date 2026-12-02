@@ -106,6 +106,15 @@ enum Cmd {
         #[command(subcommand)]
         action: ClipCmd,
     },
+    /// Watch the hidden desktop live in a viewer on your own screen (wayvnc + TigerVNC); close it to stop.
+    Watch {
+        /// Let your mouse and keyboard reach the hidden desktop too (it is view only otherwise).
+        #[arg(long)]
+        control: bool,
+        /// Local port for the VNC server (it listens on 127.0.0.1 only).
+        #[arg(long, default_value_t = 5901)]
+        port: u16,
+    },
     /// Show what was done on the hidden desktop.
     Journal {
         #[arg(short, default_value_t = 20)]
@@ -233,6 +242,65 @@ fn save_png(png: &[u8], out: Option<PathBuf>) -> anyhow::Result<PathBuf> {
     Ok(path)
 }
 
+/// The live view: a VNC server (wayvnc) inside the hidden desktop, on 127.0.0.1 only, and TigerVNC's viewer on your
+/// own screen. A server already answering on the port (started by hand) is used and left running; one started here
+/// stops when the viewer closes (or on Ctrl+C).
+async fn watch(d: &Desktop, control: bool, port: u16) -> anyhow::Result<ExitCode> {
+    for (program, package) in [("wayvnc", "wayvnc"), ("vncviewer", "tigervnc-viewer")] {
+        anyhow::ensure!(on_path(program), "{program} is not installed (sudo apt install {package})");
+    }
+    let info = d.session().await?;
+    // After `eval "$(backdesk env)"` the viewer would open inside the hidden desktop, where nobody sees it.
+    anyhow::ensure!(
+        std::env::var("WAYLAND_DISPLAY").ok().as_deref() != Some(info.env.wayland_display.as_str()),
+        "this shell points at the hidden desktop (backdesk env): run `backdesk watch` from an ordinary terminal"
+    );
+    let addr: std::net::SocketAddr = ([127, 0, 0, 1], port).into();
+    let answering = || std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok();
+    let mut server = None;
+    if !answering() {
+        let log = tempfile::NamedTempFile::new()?;
+        // Its own control socket, in this session's folder: wayvnc's default one is shared with any other wayvnc.
+        let control_socket = session::session_dir().join(format!("wayvnc-{port}.sock"));
+        let wayvnc_args = ["-S".to_string(), control_socket.display().to_string(), "127.0.0.1".to_string(), port.to_string()];
+        let mut s = session::child_command(&info, "wayvnc", &wayvnc_args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(log.reopen()?)
+            .kill_on_drop(true)
+            .spawn()
+            .context("starting wayvnc")?;
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while !answering() {
+            if let Some(status) = s.try_wait()? {
+                let said = std::fs::read_to_string(log.path()).unwrap_or_default();
+                anyhow::bail!("wayvnc stopped ({status}): {}", said.trim());
+            }
+            anyhow::ensure!(std::time::Instant::now() < end, "wayvnc did not answer on {addr}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        server = Some(s);
+    }
+    let mut args = vec!["-RemoteResize=0".to_string(), addr.to_string()];
+    if !control {
+        args.insert(0, "-ViewOnly".to_string());
+    }
+    eprintln!(
+        "watching the hidden desktop on {addr}{}; close the viewer to stop",
+        if control { " (your mouse and keyboard reach it)" } else { " (view only)" }
+    );
+    let mut viewer = tokio::process::Command::new("vncviewer").args(&args).kill_on_drop(true).spawn().context("starting vncviewer")?;
+    let status = tokio::select! {
+        s = viewer.wait() => s?,
+        _ = tokio::signal::ctrl_c() => { let _ = viewer.start_kill(); viewer.wait().await? }
+    };
+    if let Some(mut s) = server {
+        let _ = s.start_kill();
+        let _ = s.wait().await;
+    }
+    Ok(ExitCode::from(status.code().unwrap_or(0) as u8))
+}
+
 async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     let json = cli.json;
     let Some(cmd) = cli.cmd else {
@@ -269,6 +337,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 println!("export {k}={}", sh_quote(&v));
             }
         }
+        Cmd::Watch { control, port } => return watch(&d, control, port).await,
         Cmd::Run { command } => {
             let info = d.session().await?;
             let status = session::child_command(&info, &command[0], &command[1..])
