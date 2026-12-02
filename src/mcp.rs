@@ -12,14 +12,14 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::capture::Shot;
-use crate::desktop::{ActResult, BrowserKind, Desktop, Then};
+use crate::desktop::{ActResult, BrowserKind, Desktop, MacroStep, MacroStop, Then};
 use crate::input::Button;
 use crate::sway::{Rect, WaitEvent};
 
 pub const INSTRUCTIONS: &str = "backdesk is your private, invisible desktop (headless Sway). It is isolated from the user's screen. Start GUI programs only with the launch or browser tools, or from the shell with `backdesk run -- <cmd>`; never start GUI programs directly from the shell — they would open on the user's real screen. Coordinates are screen pixels of the hidden desktop.";
 
-/// Tools that only observe; the only ones offered in read-only mode.
-pub const OBSERVE_TOOLS: [&str; 5] = ["desktop", "screenshot", "zoom", "wait_for", "wait_settle"];
+/// Tools that only observe (or self-gate write sub-actions); offered in read-only mode.
+pub const OBSERVE_TOOLS: [&str; 6] = ["desktop", "screenshot", "zoom", "wait_for", "wait_settle", "page"];
 
 type ToolResult = Result<CallToolResult, ErrorData>;
 
@@ -101,7 +101,45 @@ pub struct PointerArgs {
     pub dy: Option<i32>,
     /// Scroll notches: positive = right.
     pub dx: Option<i32>,
-    /// What to return after acting: none (default) | desktop | screenshot.
+    /// What to return after acting: none (default) | desktop | screenshot | settle_screenshot | diff.
+    pub then: Option<Then>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PageAction {
+    Elements,
+    Text,
+    Html,
+    Console,
+    Eval,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PageArgs {
+    /// elements | text | html | console | eval (eval is off in read-only mode).
+    pub action: PageAction,
+    /// Optional substring matching the target tab's URL or title.
+    pub url_match: Option<String>,
+    /// CSS selector for html action (defaults to documentElement).
+    pub selector: Option<String>,
+    /// JavaScript expression for eval action.
+    pub expression: Option<String>,
+    /// Max characters for text/html (default 16000) or max elements for elements (default 200).
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct MacroArgs {
+    /// Ordered sequence of actions to execute in one call.
+    pub steps: Vec<MacroStep>,
+    /// Stop early if a new window/dialog appears (default true).
+    pub stop_on_new_window: Option<bool>,
+    /// Stop early if focused window changes (default false).
+    pub stop_on_window_change: Option<bool>,
+    /// Stop early if a click/key produces no visual change (default false).
+    pub stop_on_no_change: Option<bool>,
+    /// What to return after the macro: none (default) | desktop | screenshot | settle_screenshot | diff.
     pub then: Option<Then>,
 }
 
@@ -369,6 +407,41 @@ impl BackdeskServer {
                 None => err(anyhow::anyhow!("write needs text")),
             },
         })
+    }
+
+    #[tool(description = "Read the active Chromium/Brave browser page over CDP: clickable elements with exact screen coordinates, page text, HTML, console errors, or run JavaScript (eval is logged and disabled in read-only mode).")]
+    async fn page(&self, Parameters(a): Parameters<PageArgs>) -> ToolResult {
+        let um = a.url_match.as_deref();
+        let res = match a.action {
+            PageAction::Elements => self.desktop.page_elements(um, a.limit.unwrap_or(200).clamp(1, 500)).await,
+            PageAction::Text => self.desktop.page_text(um, a.limit.unwrap_or(16_000).clamp(100, 100_000)).await,
+            PageAction::Html => {
+                self.desktop
+                    .page_html(um, a.selector.as_deref(), a.limit.unwrap_or(16_000).clamp(100, 100_000))
+                    .await
+            }
+            PageAction::Console => self.desktop.page_console(um).await,
+            PageAction::Eval => match a.expression.as_deref() {
+                Some(expr) => self.desktop.page_eval(expr, um).await,
+                None => Err(anyhow::anyhow!("eval requires expression")),
+            },
+        };
+        self.note(match res {
+            Ok(v) => CallToolResult::success(vec![ContentBlock::text(
+                serde_json::to_string_pretty(&v).unwrap_or_default(),
+            )]),
+            Err(e) => err(e),
+        })
+    }
+
+    #[tool(description = "Run a sequence of actions (click, move, scroll, type, key, secret, sleep, wait_settle, wait_for) in one call, stopping early on a new window/dialog or other stop conditions.")]
+    async fn run_macro(&self, Parameters(a): Parameters<MacroArgs>) -> ToolResult {
+        let stop = MacroStop {
+            on_new_window: a.stop_on_new_window.unwrap_or(true),
+            on_window_change: a.stop_on_window_change.unwrap_or(false),
+            on_no_change: a.stop_on_no_change.unwrap_or(false),
+        };
+        self.done(self.desktop.run_macro(a.steps, stop, a.then.unwrap_or_default()).await)
     }
 
     #[tool(description = "Start, stop (stays stopped until start), or reset (fresh empty desktop) the hidden desktop. If the user stopped it, only the user can start it again.")]

@@ -107,9 +107,9 @@ fn cli(dir: &Path, args: &[&str]) {
     assert!(st.success(), "backdesk {args:?} failed");
 }
 
-const ALL_TOOLS: [&str; 12] = [
-    "desktop", "screenshot", "zoom", "wait_for", "wait_settle", "pointer", "keyboard", "launch",
-    "browser", "window", "clipboard", "desktop_control",
+const ALL_TOOLS: [&str; 14] = [
+    "desktop", "screenshot", "zoom", "wait_for", "wait_settle", "page", "run_macro", "pointer",
+    "keyboard", "launch", "browser", "window", "clipboard", "desktop_control",
 ];
 
 #[test]
@@ -125,12 +125,14 @@ fn lists_tools() {
 }
 
 #[test]
-fn readonly_lists_four_tools() {
+fn readonly_lists_observe_tools() {
     let t = TestDir::new();
     let mut s = Server::spawn(t.path(), &[("BACKDESK_READONLY", "1")]);
     let mut names = s.tool_names();
     names.sort();
-    assert_eq!(names, vec!["desktop", "screenshot", "wait_for", "wait_settle", "zoom"]);
+    assert_eq!(names, vec!["desktop", "page", "screenshot", "wait_for", "wait_settle", "zoom"]);
+    let r = s.call("page", json!({"action": "eval", "expression": "1+1"}));
+    assert_eq!(r["isError"], true, "eval must be refused in readonly mode: {r}");
     s.close();
 }
 

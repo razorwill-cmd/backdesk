@@ -10,6 +10,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::capture::{self, Shot};
+use crate::cdp;
 use crate::input::{self, Button};
 use crate::journal::Journal;
 pub use crate::session::profile_root;
@@ -37,12 +38,71 @@ impl std::fmt::Display for DesktopError {
 impl std::error::Error for DesktopError {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum Then {
     #[default]
     None,
     Desktop,
     Screenshot,
+    SettleScreenshot,
+    Diff,
+}
+
+/// A single step inside a macro sequence.
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum MacroStep {
+    Move { x: i32, y: i32 },
+    Click {
+        x: Option<i32>,
+        y: Option<i32>,
+        button: Option<Button>,
+        double: Option<bool>,
+    },
+    Scroll {
+        dy: i32,
+        dx: Option<i32>,
+        x: Option<i32>,
+        y: Option<i32>,
+    },
+    Type { text: String },
+    Key { combo: String },
+    Secret { name: String },
+    Sleep { ms: u64 },
+    WaitSettle {
+        quiet_ms: Option<u64>,
+        timeout_secs: Option<u64>,
+    },
+    WaitFor {
+        event: WaitEvent,
+        #[serde(rename = "match")]
+        matching: Option<String>,
+        timeout_secs: Option<u64>,
+    },
+}
+
+/// Early-stop conditions evaluated after input steps in a macro.
+#[derive(Debug, Clone, Copy, serde::Deserialize, schemars::JsonSchema)]
+pub struct MacroStop {
+    /// Stop early if a new window (e.g. dialog/popup) opens. Default true.
+    #[serde(default = "default_true")]
+    pub on_new_window: bool,
+    /// Stop early if the focused window changes. Default false.
+    #[serde(default)]
+    pub on_window_change: bool,
+    /// Stop early if a click/key produces no visual change. Default false.
+    #[serde(default)]
+    pub on_no_change: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for MacroStop {
+    fn default() -> Self {
+        Self { on_new_window: true, on_window_change: false, on_no_change: false }
+    }
 }
 
 #[derive(Debug)]
@@ -180,6 +240,11 @@ impl Desktop {
         self.ensure_writable()?;
         let watch = self.journal_screen && matches!(tool, "pointer" | "keyboard");
         let before = if watch { self.small_capture().await } else { None };
+        let before_diff = if then == Then::Diff {
+            self.screenshot(None, None, None).await.ok()
+        } else {
+            None
+        };
         let res = f().await;
         let mut extra = serde_json::Map::new();
         if let Some(before) = before {
@@ -205,7 +270,7 @@ impl Desktop {
         }
         self.journal.record_with(tool, &args, &res.as_ref().map(String::clone).map_err(|e| format!("{e:#}")), extra);
         let message = res?;
-        self.follow_up(ActResult { message, state: None, shot: None }, then).await
+        self.follow_up_with_before(ActResult { message, state: None, shot: None }, then, before_diff).await
     }
 
     /// A quarter-scale capture for change detection (None if capturing fails).
@@ -214,7 +279,16 @@ impl Desktop {
     }
 
     /// Appends what `then` asks for to an action's result.
-    async fn follow_up(&self, mut out: ActResult, then: Then) -> anyhow::Result<ActResult> {
+    async fn follow_up(&self, out: ActResult, then: Then) -> anyhow::Result<ActResult> {
+        self.follow_up_with_before(out, then, None).await
+    }
+
+    async fn follow_up_with_before(
+        &self,
+        mut out: ActResult,
+        then: Then,
+        before_diff: Option<Shot>,
+    ) -> anyhow::Result<ActResult> {
         match then {
             Then::None => {}
             Then::Desktop => out.state = Some(self.desktop_state().await?),
@@ -222,6 +296,47 @@ impl Desktop {
                 // Give the app a moment to redraw before capturing.
                 tokio::time::sleep(Duration::from_millis(150)).await;
                 out.shot = Some(self.screenshot(None, None, None).await?);
+            }
+            Then::SettleScreenshot => {
+                let info = self.session().await?;
+                let r = capture::wait_settle(
+                    &info,
+                    None,
+                    None,
+                    Duration::from_millis(300),
+                    Duration::from_secs(3),
+                )
+                .await?;
+                out.message = format!(
+                    "{} (settled={} elapsed={}ms frames={} changed={})",
+                    out.message, r.settled, r.elapsed_ms, r.frames, r.changed
+                );
+                out.shot = Some(r.shot);
+            }
+            Then::Diff => {
+                let info = self.session().await?;
+                let r = capture::wait_settle(
+                    &info,
+                    None,
+                    None,
+                    Duration::from_millis(250),
+                    Duration::from_millis(1500),
+                )
+                .await?;
+                if let Some(before) = before_diff {
+                    let diff = capture::diff_crop(&before, &r.shot, 16)?;
+                    if let Some(crop) = diff.shot {
+                        out.message = format!(
+                            "{} (changed {}px; cropped {}x{} at ({}, {}))",
+                            out.message, diff.changed_pixels, crop.width, crop.height, crop.origin.0, crop.origin.1
+                        );
+                        out.shot = Some(crop);
+                    } else {
+                        out.message = format!("{} (no visual change)", out.message);
+                    }
+                } else {
+                    out.shot = Some(r.shot);
+                }
             }
         }
         Ok(out)
@@ -288,6 +403,230 @@ impl Desktop {
     ) -> anyhow::Result<capture::SettleResult> {
         let info = self.session().await?;
         capture::wait_settle(&info, region, scale, quiet, timeout).await
+    }
+
+    // ---- observe/act: browser page via CDP ----
+
+    fn cdp_port(&self) -> anyhow::Result<u16> {
+        cdp::load_port(&session::session_dir())
+    }
+
+    async fn focused_browser_rect(&self) -> Option<Rect> {
+        let state = self.desktop_state().await.ok()?;
+        state
+            .windows
+            .iter()
+            .find(|w| w.focused)
+            .or_else(|| state.windows.first())
+            .map(|w| w.rect)
+    }
+
+    pub async fn page_elements(
+        &self,
+        url_match: Option<&str>,
+        max_elements: usize,
+    ) -> anyhow::Result<Value> {
+        let port = self.cdp_port()?;
+        let rect = self.focused_browser_rect().await;
+        cdp::read_elements(port, url_match, rect, max_elements).await
+    }
+
+    pub async fn page_text(
+        &self,
+        url_match: Option<&str>,
+        max_chars: usize,
+    ) -> anyhow::Result<Value> {
+        let port = self.cdp_port()?;
+        cdp::read_text(port, url_match, max_chars).await
+    }
+
+    pub async fn page_html(
+        &self,
+        url_match: Option<&str>,
+        selector: Option<&str>,
+        max_chars: usize,
+    ) -> anyhow::Result<Value> {
+        let port = self.cdp_port()?;
+        cdp::read_html(port, url_match, selector, max_chars).await
+    }
+
+    pub async fn page_console(&self, url_match: Option<&str>) -> anyhow::Result<Value> {
+        let port = self.cdp_port()?;
+        cdp::read_console(port, url_match).await
+    }
+
+    pub async fn page_eval(
+        &self,
+        expression: &str,
+        url_match: Option<&str>,
+    ) -> anyhow::Result<Value> {
+        self.ensure_writable()?;
+        let port = self.cdp_port()?;
+        let res = cdp::eval_js(port, url_match, expression).await;
+        self.journal.record(
+            "page",
+            &json!({"action": "eval", "expression": expression, "url_match": url_match}),
+            &res.as_ref().map(|v| v.to_string()).map_err(|e| format!("{e:#}")),
+        );
+        res
+    }
+
+    // ---- act: macro with stop conditions ----
+
+    pub async fn run_macro(
+        &self,
+        steps: Vec<MacroStep>,
+        stop: MacroStop,
+        then: Then,
+    ) -> anyhow::Result<ActResult> {
+        self.ensure_writable()?;
+        if steps.is_empty() {
+            anyhow::bail!("macro has no steps");
+        }
+        let info = self.session().await?;
+        let before_diff = if then == Then::Diff {
+            capture::screenshot(&info, None, None).await.ok()
+        } else {
+            None
+        };
+        let initial_state = self.desktop_state().await?;
+        let mut known_ids: std::collections::HashSet<i64> =
+            initial_state.windows.iter().map(|w| w.id).collect();
+        let initial_focused = initial_state.windows.iter().find(|w| w.focused).map(|w| w.id);
+
+        let mut completed: Vec<String> = Vec::new();
+        let mut stopped_reason: Option<String> = None;
+
+        for (idx, step) in steps.iter().enumerate() {
+            let is_input = matches!(
+                step,
+                MacroStep::Click { .. }
+                    | MacroStep::Type { .. }
+                    | MacroStep::Key { .. }
+                    | MacroStep::Secret { .. }
+                    | MacroStep::Scroll { .. }
+            );
+            let step_before = if stop.on_no_change && is_input {
+                self.small_capture().await
+            } else {
+                None
+            };
+
+            let desc = match step {
+                MacroStep::Move { x, y } => {
+                    input::pointer_move(&info, *x, *y).await?;
+                    format!("move({x},{y})")
+                }
+                MacroStep::Click { x, y, button, double } => {
+                    let at = x.zip(*y);
+                    let btn = button.unwrap_or(Button::Left);
+                    input::click(&info, at, btn, double.unwrap_or(false)).await?;
+                    format!("click({at:?})")
+                }
+                MacroStep::Scroll { dy, dx, x, y } => {
+                    input::scroll(&info, *dy, dx.unwrap_or(0), x.zip(*y)).await?;
+                    format!("scroll(dy={dy})")
+                }
+                MacroStep::Type { text } => {
+                    input::type_text(&info, text).await?;
+                    format!("type({} chars)", text.chars().count())
+                }
+                MacroStep::Key { combo } => {
+                    input::key(&info, combo).await?;
+                    format!("key({combo})")
+                }
+                MacroStep::Secret { name } => {
+                    let val = crate::secrets::read(name)?;
+                    input::type_text(&info, &val).await?;
+                    format!("secret({name})")
+                }
+                MacroStep::Sleep { ms } => {
+                    tokio::time::sleep(Duration::from_millis((*ms).min(15_000))).await;
+                    format!("sleep({ms}ms)")
+                }
+                MacroStep::WaitSettle { quiet_ms, timeout_secs } => {
+                    let q = Duration::from_millis(quiet_ms.unwrap_or(300).clamp(50, 10_000));
+                    let t = Duration::from_secs(timeout_secs.unwrap_or(5).clamp(1, 30));
+                    let r = capture::wait_settle(&info, None, None, q, t).await?;
+                    format!("wait_settle(settled={},{}ms)", r.settled, r.elapsed_ms)
+                }
+                MacroStep::WaitFor { event, matching, timeout_secs } => {
+                    let t = Duration::from_secs(timeout_secs.unwrap_or(5).clamp(1, 30));
+                    let w = sway::wait_for(&info, *event, matching.as_deref(), t).await?;
+                    if w.is_none() {
+                        completed.push(format!("#{idx}: wait_for timed out"));
+                        stopped_reason = Some(format!("step #{idx} wait_for timed out"));
+                        break;
+                    }
+                    format!("wait_for({event:?})")
+                }
+            };
+            completed.push(format!("#{idx}: {desc}"));
+
+            if is_input {
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                if (stop.on_new_window || stop.on_window_change)
+                    && let Ok(st) = self.desktop_state().await
+                {
+                    if stop.on_new_window {
+                        if let Some(new_w) = st.windows.iter().find(|w| !known_ids.contains(&w.id)) {
+                            stopped_reason = Some(format!(
+                                "stopped after step #{idx}: new window appeared (id={} app_id={:?} title={:?})",
+                                new_w.id, new_w.app_id, new_w.title
+                            ));
+                            break;
+                        }
+                        known_ids = st.windows.iter().map(|w| w.id).collect();
+                    }
+                    if stop.on_window_change {
+                        let cur_focused = st.windows.iter().find(|w| w.focused).map(|w| w.id);
+                        if cur_focused != initial_focused {
+                            stopped_reason = Some(format!(
+                                "stopped after step #{idx}: focused window changed ({initial_focused:?} -> {cur_focused:?})"
+                            ));
+                            break;
+                        }
+                    }
+                }
+                if let Some(before) = step_before {
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                    if let Some(after) = self.small_capture().await
+                        && before == after
+                    {
+                        stopped_reason = Some(format!(
+                            "stopped after step #{idx}: no visual change on screen"
+                        ));
+                        break;
+                    }
+                }
+            }
+        }
+
+        let summary = match &stopped_reason {
+            Some(why) => format!(
+                "macro ran {}/{} steps ({why}): {}",
+                completed.len(),
+                steps.len(),
+                completed.join(", ")
+            ),
+            None => format!(
+                "macro completed {}/{} steps: {}",
+                completed.len(),
+                steps.len(),
+                completed.join(", ")
+            ),
+        };
+        self.journal.record(
+            "run_macro",
+            &json!({"steps": steps.len(), "completed": completed.len(), "stopped": stopped_reason}),
+            &Ok(summary.clone()),
+        );
+        self.follow_up_with_before(
+            ActResult { message: summary, state: None, shot: None },
+            then,
+            before_diff,
+        )
+        .await
     }
 
     // ---- act: pointer ----
@@ -425,6 +764,7 @@ impl Desktop {
         // BACKDESK_BROWSER_UA: a custom user agent for Chromium-based browsers (the
         // benchmark tags its requests with it).
         let ua = std::env::var("BACKDESK_BROWSER_UA").ok().filter(|v| !v.is_empty());
+        let mut cdp_port: Option<u16> = None;
         let cmd = match kind {
             BrowserKind::Firefox => {
                 let bin = find_browser(&["firefox", "firefox-esr"]).ok_or_else(|| {
@@ -436,7 +776,9 @@ impl Desktop {
                 let bin = find_browser(&["brave-browser", "brave"]).ok_or_else(|| {
                     anyhow::anyhow!("Brave is not installed (see brave.com/linux), or use kind=firefox|chromium")
                 })?;
-                chromium_family(&bin, &p, &u, ua.as_deref())
+                let port = cdp::pick_free_port()?;
+                cdp_port = Some(port);
+                chromium_family(&bin, &p, &u, ua.as_deref(), Some(port))
             }
             BrowserKind::Chromium => {
                 let bin = find_browser(&["chromium", "chromium-browser", "google-chrome"])
@@ -446,10 +788,15 @@ impl Desktop {
                             "no Chromium found (install chromium, or run `npx playwright install chromium`)"
                         )
                     })?;
-                chromium_family(&bin, &p, &u, ua.as_deref())
+                let port = cdp::pick_free_port()?;
+                cdp_port = Some(port);
+                chromium_family(&bin, &p, &u, ua.as_deref(), Some(port))
             }
         };
         let r = self.launch(&cmd, None, Duration::from_secs(15), Then::None).await?;
+        if let Some(port) = cdp_port {
+            let _ = cdp::save_port(&session::session_dir(), port);
+        }
         // A just-opened browser ignores input for a moment even after its page has
         // loaded; give it that moment so the caller's first click/keys aren't lost.
         tokio::time::sleep(BROWSER_SETTLE).await;
@@ -552,10 +899,19 @@ impl Desktop {
 /// `--password-store=basic`: the hidden session's private D-Bus has no keyring, and
 /// without this flag every http(s) page load stalls waiting for one.
 /// `profile` and `url` are already shell-quoted.
-fn chromium_family(bin: &str, profile: &str, url: &str, user_agent: Option<&str>) -> String {
+fn chromium_family(
+    bin: &str,
+    profile: &str,
+    url: &str,
+    user_agent: Option<&str>,
+    cdp_port: Option<u16>,
+) -> String {
     let ua = user_agent.map(|u| format!(" --user-agent={}", sh_quote(u))).unwrap_or_default();
+    let cdp = cdp_port
+        .map(|p| format!(" --remote-debugging-port={p} --remote-debugging-address=127.0.0.1"))
+        .unwrap_or_default();
     format!(
-        "{} --user-data-dir={profile} --ozone-platform=wayland --no-first-run --no-default-browser-check --password-store=basic{ua} {url}",
+        "{} --user-data-dir={profile} --ozone-platform=wayland --no-first-run --no-default-browser-check --password-store=basic{cdp}{ua} {url}",
         sh_quote(bin)
     )
 }
@@ -595,9 +951,11 @@ mod tests {
 
     #[test]
     fn chromium_family_sets_user_agent_when_given() {
-        let c = chromium_family("/usr/bin/brave", "'/p'", "'http://x'", Some("Mozilla/5.0 bench/abc"));
+        let c = chromium_family("/usr/bin/brave", "'/p'", "'http://x'", Some("Mozilla/5.0 bench/abc"), Some(9222));
         assert!(c.contains("--user-agent='Mozilla/5.0 bench/abc'"), "{c}");
-        let c = chromium_family("/usr/bin/brave", "'/p'", "'http://x'", None);
+        assert!(c.contains("--remote-debugging-port=9222"), "{c}");
+        let c = chromium_family("/usr/bin/brave", "'/p'", "'http://x'", None, None);
         assert!(!c.contains("--user-agent"), "{c}");
+        assert!(!c.contains("--remote-debugging-port"), "{c}");
     }
 }

@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::Context;
 use clap::{Parser, Subcommand, ValueEnum};
 
-use backdesk::desktop::{ActResult, BrowserKind, Desktop, DesktopError, Then, sh_quote};
+use backdesk::desktop::{ActResult, BrowserKind, Desktop, DesktopError, MacroStep, MacroStop, Then, sh_quote};
 use backdesk::input::Button;
 use backdesk::session;
 use backdesk::sway::{Rect, WaitEvent};
@@ -110,6 +110,24 @@ enum Cmd {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Read the active Chromium/Brave browser page over CDP (elements, text, html, console, eval).
+    Page {
+        #[command(subcommand)]
+        action: PageCmd,
+        #[arg(long)]
+        url_match: Option<String>,
+    },
+    /// Run a JSON array of macro steps with optional early-stop conditions.
+    Macro {
+        /// JSON array of steps, e.g. '[{"op":"click","x":100,"y":200},{"op":"type","text":"hi"}]'
+        steps_json: String,
+        #[arg(long, default_value_t = true)]
+        stop_on_new_window: bool,
+        #[arg(long)]
+        stop_on_window_change: bool,
+        #[arg(long)]
+        stop_on_no_change: bool,
+    },
     /// Clipboard (needs BACKDESK_CLIPBOARD=1).
     Clipboard {
         #[command(subcommand)]
@@ -184,6 +202,28 @@ enum WindowCmd {
 enum ClipCmd {
     Read,
     Write { text: String },
+}
+
+#[derive(Subcommand)]
+enum PageCmd {
+    Elements {
+        #[arg(long, default_value_t = 200)]
+        limit: usize,
+    },
+    Text {
+        #[arg(long, default_value_t = 16000)]
+        limit: usize,
+    },
+    Html {
+        #[arg(long)]
+        selector: Option<String>,
+        #[arg(long, default_value_t = 16000)]
+        limit: usize,
+    },
+    Console,
+    Eval {
+        expression: String,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -480,6 +520,27 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             if !r.settled {
                 return Ok(ExitCode::from(4));
             }
+        }
+        Cmd::Page { action, url_match } => {
+            let um = url_match.as_deref();
+            let v = match action {
+                PageCmd::Elements { limit } => d.page_elements(um, limit).await?,
+                PageCmd::Text { limit } => d.page_text(um, limit).await?,
+                PageCmd::Html { selector, limit } => d.page_html(um, selector.as_deref(), limit).await?,
+                PageCmd::Console => d.page_console(um).await?,
+                PageCmd::Eval { expression } => d.page_eval(&expression, um).await?,
+            };
+            println!("{}", serde_json::to_string_pretty(&v)?);
+        }
+        Cmd::Macro { steps_json, stop_on_new_window, stop_on_window_change, stop_on_no_change } => {
+            let steps: Vec<MacroStep> = serde_json::from_str(&steps_json).context("parsing macro steps JSON")?;
+            let stop = MacroStop {
+                on_new_window: stop_on_new_window,
+                on_window_change: stop_on_window_change,
+                on_no_change: stop_on_no_change,
+            };
+            let r = d.run_macro(steps, stop, Then::None).await?;
+            print_act(&r, json);
         }
         Cmd::Clipboard { action } => match action {
             ClipCmd::Read => print!("{}", d.clipboard_read().await?),

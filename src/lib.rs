@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod capture;
+pub mod cdp;
 pub mod desktop;
 pub mod env;
 pub mod input;

@@ -20,6 +20,14 @@ pub struct SettleResult {
     pub shot: Shot,
 }
 
+/// Result of computing the changed-region crop between two screenshots.
+#[derive(Debug, Clone)]
+pub struct DiffShot {
+    pub changed: bool,
+    pub changed_pixels: u64,
+    pub shot: Option<Shot>,
+}
+
 /// A captured PNG. Screen coordinates of image pixel (ix, iy) are
 /// `origin + (ix, iy) / scale`.
 #[derive(Debug, Clone)]
@@ -144,6 +152,78 @@ pub async fn wait_settle(
     }
 }
 
+/// Computes the tight bounding box of pixels that changed between `before` and `after`,
+/// padded by `pad` pixels, and returns the cropped region from `after`.
+pub fn diff_crop(before: &Shot, after: &Shot, pad: u32) -> anyhow::Result<DiffShot> {
+    if before.png == after.png {
+        return Ok(DiffShot { changed: false, changed_pixels: 0, shot: None });
+    }
+    let img_b = image::load_from_memory_with_format(&before.png, ImageFormat::Png)
+        .context("decoding before screenshot")?
+        .to_rgba8();
+    let img_a = image::load_from_memory_with_format(&after.png, ImageFormat::Png)
+        .context("decoding after screenshot")?
+        .to_rgba8();
+
+    if img_b.dimensions() != img_a.dimensions() {
+        return Ok(DiffShot {
+            changed: true,
+            changed_pixels: (img_a.width() as u64) * (img_a.height() as u64),
+            shot: Some(after.clone()),
+        });
+    }
+
+    let (w, h) = img_a.dimensions();
+    let mut min_x = w;
+    let mut min_y = h;
+    let mut max_x = 0u32;
+    let mut max_y = 0u32;
+    let mut changed_pixels = 0u64;
+
+    let raw_b = img_b.as_raw();
+    let raw_a = img_a.as_raw();
+    for y in 0..h {
+        let row = (y * w * 4) as usize;
+        for x in 0..w {
+            let i = row + (x * 4) as usize;
+            if raw_a[i..i + 4] != raw_b[i..i + 4] {
+                changed_pixels += 1;
+                if x < min_x { min_x = x; }
+                if y < min_y { min_y = y; }
+                if x > max_x { max_x = x; }
+                if y > max_y { max_y = y; }
+            }
+        }
+    }
+
+    if changed_pixels == 0 {
+        return Ok(DiffShot { changed: false, changed_pixels: 0, shot: None });
+    }
+
+    let cx = min_x.saturating_sub(pad);
+    let cy = min_y.saturating_sub(pad);
+    let ex = (max_x + 1 + pad).min(w);
+    let ey = (max_y + 1 + pad).min(h);
+    let cw = (ex - cx).max(1);
+    let ch = (ey - cy).max(1);
+
+    let cropped = image::imageops::crop_imm(&img_a, cx, cy, cw, ch).to_image();
+    let mut png = Vec::new();
+    cropped.write_to(&mut Cursor::new(&mut png), ImageFormat::Png)?;
+
+    let scale = if after.scale > 0.0 { after.scale } else { 1.0 };
+    let origin = (
+        after.origin.0 + ((cx as f64) / scale).round() as i32,
+        after.origin.1 + ((cy as f64) / scale).round() as i32,
+    );
+
+    Ok(DiffShot {
+        changed: true,
+        changed_pixels,
+        shot: Some(Shot { png, width: cw, height: ch, scale: after.scale, origin }),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,5 +234,33 @@ mod tests {
         assert!((fit_scale(3000, 1000, 1568, None) - 1568.0 / 3000.0).abs() < 1e-9);
         assert_eq!(fit_scale(1536, 960, 1568, Some(0.5)), 0.5);
         assert_eq!(fit_scale(1536, 960, 1568, Some(2.0)), 1.0);
+    }
+
+    #[test]
+    fn diff_crop_finds_changed_region() {
+        let mut a = image::RgbaImage::from_pixel(100, 80, image::Rgba([0, 0, 0, 255]));
+        let mut b = a.clone();
+        b.put_pixel(40, 30, image::Rgba([255, 0, 0, 255]));
+        b.put_pixel(50, 40, image::Rgba([255, 0, 0, 255]));
+
+        let encode = |img: &image::RgbaImage| -> Shot {
+            let mut png = Vec::new();
+            img.write_to(&mut Cursor::new(&mut png), ImageFormat::Png).unwrap();
+            Shot { png, width: img.width(), height: img.height(), scale: 1.0, origin: (0, 0) }
+        };
+        let sa = encode(&a);
+        let sb = encode(&b);
+
+        let same = diff_crop(&sa, &sa, 4).unwrap();
+        assert!(!same.changed);
+        assert!(same.shot.is_none());
+
+        let diff = diff_crop(&sa, &sb, 4).unwrap();
+        assert!(diff.changed);
+        assert_eq!(diff.changed_pixels, 2);
+        let crop = diff.shot.unwrap();
+        assert_eq!(crop.origin, (36, 26));
+        assert_eq!((crop.width, crop.height), (19, 19));
+        let _ = &mut a;
     }
 }

@@ -69,9 +69,10 @@ tigervnc-viewer` (see [Watching it live](#watching-it-live)).
 
 ## Using it
 
-MCP agents use the tools: `desktop`, `screenshot`, `zoom`, `wait_for`, `wait_settle`, `pointer`,
-`keyboard`, `launch`, `browser`, `window`, `clipboard`, `desktop_control`. Action
-tools take `then: "screenshot"` to return the result in the same call.
+MCP agents use the tools: `desktop`, `screenshot`, `zoom`, `wait_for`, `wait_settle`, `page`,
+`run_macro`, `pointer`, `keyboard`, `launch`, `browser`, `window`, `clipboard`, `desktop_control`.
+Action tools take `then: "screenshot" | "settle_screenshot" | "diff" | "desktop"` to return
+the result (or just the changed-region crop) in the same call.
 
 The same things from a shell:
 
@@ -133,7 +134,7 @@ a shell. Treat it as keeping passwords out of transcripts, not as a vault.
   stopped (tools refuse with "stopped by user") until **you** run `backdesk start`;
   the agent's `desktop_control start` can't lift it. A crash, by contrast, is restarted
   on the next call, and the agent is told the desktop came back empty.
-- `BACKDESK_READONLY=1`: only `desktop`, `screenshot`, `zoom` and `wait_for` exist.
+- `BACKDESK_READONLY=1`: only `desktop`, `screenshot`, `zoom`, `wait_for`, `wait_settle`, and `page` (without `eval`) exist.
 - Every action is logged to `$XDG_RUNTIME_DIR/backdesk/journal.jsonl`
   (and to `BACKDESK_JOURNAL` if set). `backdesk journal` shows it.
 - The clipboard tool is off unless `BACKDESK_CLIPBOARD=1`.
@@ -165,13 +166,13 @@ backdesk and scores time, tool calls, mistakes and success. See
 
 Ordered by expected gain, each measured against the baseline:
 
-1. **Browser page reading** — clickable elements with exact screen positions,
+1. ~~**Browser page reading**~~ *(shipped: `page` MCP tool / `backdesk page` over CDP)* — clickable elements with exact screen positions,
    page text/HTML, console errors, and running JavaScript (logged; off in read-only).
-2. **Settle detection** — report when the screen stops changing (and what flashed by)
+2. ~~**Settle detection**~~ *(shipped: `wait_settle` MCP tool / `backdesk wait-settle` / `then: "settle_screenshot"`)* — report when the screen stops changing
    instead of fixed waits.
-3. **Macros with stop conditions** — several actions in one call, stopping early on a
-   dialog or error.
-4. **Changed-region crops** — smaller images after each action.
+3. ~~**Macros with stop conditions**~~ *(shipped: `run_macro` MCP tool / `backdesk macro`)* — several actions in one call, stopping early on a
+   dialog, focus change, or no-op.
+4. ~~**Changed-region crops**~~ *(shipped: `then: "diff"`)* — smaller cropped images of just what changed after each action.
 5. **Recipes** — reuse action sequences that worked.
 6. **Desktop-app element trees** through the accessibility service.
 
