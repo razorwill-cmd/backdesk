@@ -28,6 +28,9 @@ For the `browser` tool: Brave (the default; see [brave.com/linux](https://brave.
 or `kind: firefox` / `kind: chromium` (Chromium, Google Chrome, or Playwright's
 `npx playwright install chromium`).
 
+For `backdesk watch`, the live view of the hidden desktop: `sudo apt install wayvnc
+tigervnc-viewer` (see [Watching it live](#watching-it-live)).
+
 ## How isolation works
 
 - The desktop is one `systemd-run --user --scope` unit running
