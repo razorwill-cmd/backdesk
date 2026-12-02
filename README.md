@@ -1,13 +1,10 @@
 # backdesk
 
-A private, invisible desktop for Claude. backdesk runs a headless
-[Sway](https://swaywm.org) session in the background and gives Claude (over
-[MCP](https://modelcontextprotocol.io)) or you (over the command line) a way to
-see it and drive it: screenshots, mouse, keyboard, launching apps, managing
-windows, and waiting for windows to appear. You keep working on your real desktop; nothing
-Claude does shows up there.
+A private, invisible desktop for AI agents — works with **any [MCP](https://modelcontextprotocol.io)-compatible client** (Claude Code, Antigravity, Cursor, Codex, Gemini CLI, and more) as well as directly from the command line.
 
-The goal is a new way for Claude to operate a desktop: **faster and with fewer
+backdesk runs a headless [Sway](https://swaywm.org) session in the background and gives your agent (over MCP) or you (over the CLI) a way to see it and drive it: screenshots, mouse, keyboard, launching apps, managing windows, and waiting for windows to appear. You keep working on your real desktop; nothing the agent does shows up there.
+
+The goal is a better way for AI agents to operate a desktop: **faster and with fewer
 mistakes** than the usual screenshot-click-screenshot loop. Every change is measured
 with the [benchmark](bench/README.md) against a recorded
 [baseline](bench/BASELINE.md). See the [roadmap](#roadmap).
@@ -21,7 +18,27 @@ Khallouki (MIT), which does this for Hyprland.
 sudo apt install sway grim wl-clipboard foot   # runtime dependencies
 cargo install --path .
 backdesk doctor                                 # checks everything, incl. a test desktop
+```
+
+### Connect to your AI agent (MCP)
+
+Running `backdesk` with no arguments starts its stdio MCP server, so it works with any MCP client:
+
+**Claude Code:**
+```sh
 claude mcp add -s user backdesk -- ~/.cargo/bin/backdesk
+```
+
+**Antigravity (`~/.gemini/config/mcp_config.json`), Cursor, or other JSON MCP clients:**
+```json
+{
+  "mcpServers": {
+    "backdesk": {
+      "command": "/home/<you>/.cargo/bin/backdesk",
+      "args": []
+    }
+  }
+}
 ```
 
 For the `browser` tool: Brave (the default; see [brave.com/linux](https://brave.com/linux)),
@@ -42,7 +59,7 @@ tigervnc-viewer` (see [Watching it live](#watching-it-live)).
   `WAYLAND_DISPLAY`, D-Bus and desktop variables never leak in.
 - Because it has its own D-Bus bus, single-instance apps can't hand off to copies on
   your screen, and notifications and portal dialogs don't reach your desktop.
-- **Shared:** your home folder and files, so Claude works on your real code.
+- **Shared:** your home folder and files, so the agent works on your real code.
 - **Not available inside:** the password keyring / secret service (saved logins).
 - Browsers opened with the `browser` tool always get a fresh throwaway profile
   (in `~/.cache/backdesk/profiles`, deleted when the desktop stops).
@@ -52,7 +69,7 @@ tigervnc-viewer` (see [Watching it live](#watching-it-live)).
 
 ## Using it
 
-Claude uses the MCP tools: `desktop`, `screenshot`, `zoom`, `wait_for`, `pointer`,
+MCP agents use the tools: `desktop`, `screenshot`, `zoom`, `wait_for`, `pointer`,
 `keyboard`, `launch`, `browser`, `window`, `clipboard`, `desktop_control`. Action
 tools take `then: "screenshot"` to return the result in the same call.
 
@@ -78,7 +95,7 @@ go through `launch`, `browser` or `backdesk run`.
 
 ### Watching it live
 
-You can view the hidden desktop at any time: what Claude does shows up as it happens.
+You can view the hidden desktop at any time: what the agent does shows up as it happens.
 
 ```sh
 sudo apt install wayvnc tigervnc-viewer   # once
@@ -91,7 +108,7 @@ nothing open, the hidden desktop is plain black (it has no wallpaper), and `back
 says so.
 
 - It is view only. `backdesk watch --control` lets your mouse and keyboard reach the
-  hidden desktop too, which can get in Claude's way.
+  hidden desktop too, which can get in the agent's way.
 - The server listens on `127.0.0.1` only, with no password, so any program you run on
   this computer could connect while it runs. `--port` picks another port (default 5901).
   A VNC server already running on that port is used as it is, and left running.
@@ -100,22 +117,22 @@ says so.
 
 ## Secrets
 
-Claude can type a password it is never told. Put it in
+An agent can type a password it is never told. Put it in
 `~/.config/backdesk/secrets/<name>` (one line, `chmod 600`; backdesk refuses files
-others can read) and Claude types it with `keyboard {secret: "<name>"}`
+others can read) and the agent types it with `keyboard {secret: "<name>"}`
 (CLI: `backdesk keyboard secret <name>`). The value never appears in prompts, tool
 text or the journal — only the name does.
 
 Limits: if a secret is typed into a field that shows its text (not a password field),
-a later screenshot shows it; and Claude could still read the file through `launch` or
+a later screenshot shows it; and an agent could still read the file through `launch` or
 a shell. Treat it as keeping passwords out of transcripts, not as a vault.
 
 ## Safety
 
 - `backdesk stop` is the emergency stop. It stops the hidden desktop, and it stays
   stopped (tools refuse with "stopped by user") until **you** run `backdesk start`;
-  Claude's `desktop_control start` can't lift it. A crash, by contrast, is restarted
-  on the next call, and Claude is told the desktop came back empty.
+  the agent's `desktop_control start` can't lift it. A crash, by contrast, is restarted
+  on the next call, and the agent is told the desktop came back empty.
 - `BACKDESK_READONLY=1`: only `desktop`, `screenshot`, `zoom` and `wait_for` exist.
 - Every action is logged to `$XDG_RUNTIME_DIR/backdesk/journal.jsonl`
   (and to `BACKDESK_JOURNAL` if set). `backdesk journal` shows it.
