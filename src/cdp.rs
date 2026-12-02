@@ -312,19 +312,53 @@ async fn http_get_local(port: u16, path: &str) -> anyhow::Result<String> {
         "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
     );
     stream.write_all(req.as_bytes()).await?;
-    let mut buf = Vec::new();
-    tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut buf))
+
+    // Read HTTP headers up to \r\n\r\n, then read Content-Length bytes (Chromium CDP
+    // keeps the connection open even with Connection: close).
+    let mut header = Vec::new();
+    let mut b = [0u8; 1];
+    let header_read = async {
+        while !header.ends_with(b"\r\n\r\n") {
+            stream.read_exact(&mut b).await?;
+            header.push(b[0]);
+            if header.len() > 16384 {
+                bail!("CDP HTTP response header too large");
+            }
+        }
+        Ok::<(), anyhow::Error>(())
+    };
+    tokio::time::timeout(Duration::from_secs(5), header_read)
         .await
-        .context("reading CDP HTTP response timed out")??;
-    let text = String::from_utf8(buf).context("non-UTF-8 CDP HTTP response")?;
-    let (head, body) = text
-        .split_once("\r\n\r\n")
-        .context("malformed CDP HTTP response")?;
+        .context("reading CDP HTTP headers timed out")??;
+
+    let head = String::from_utf8(header).context("non-UTF-8 CDP HTTP header")?;
     let status_line = head.lines().next().unwrap_or("");
     if !status_line.contains(" 200 ") {
         bail!("CDP HTTP {path} failed: {status_line}");
     }
-    Ok(body.to_string())
+    let content_len = head.lines().find_map(|line| {
+        let (k, v) = line.split_once(':')?;
+        if k.eq_ignore_ascii_case("content-length") {
+            v.trim().parse::<usize>().ok()
+        } else {
+            None
+        }
+    });
+
+    let body = if let Some(len) = content_len {
+        let mut buf = vec![0u8; len];
+        tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut buf))
+            .await
+            .context("reading CDP HTTP body timed out")??;
+        buf
+    } else {
+        let mut buf = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut buf))
+            .await
+            .context("reading CDP HTTP response timed out")??;
+        buf
+    };
+    String::from_utf8(body).context("non-UTF-8 CDP HTTP body")
 }
 
 // ---- Minimal RFC 6455 WebSocket client for localhost CDP ----
