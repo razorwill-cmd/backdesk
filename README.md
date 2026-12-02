@@ -83,7 +83,9 @@ backdesk watch                            # close the viewer (or Ctrl+C) to stop
 ```
 
 `backdesk watch` starts a VNC server (wayvnc) inside the hidden desktop and opens
-TigerVNC's viewer on your own screen. When the viewer closes, the server stops.
+TigerVNC's viewer on your own screen. When the viewer closes, the server stops. With
+nothing open, the hidden desktop is plain black (it has no wallpaper), and `backdesk watch`
+says so.
 
 - It is view only. `backdesk watch --control` lets your mouse and keyboard reach the
   hidden desktop too, which can get in Claude's way.

@@ -76,6 +76,8 @@ fn watch_opens_a_view_only_viewer_and_stops_the_server_after() {
     let shown = std::fs::read_to_string(t.path().join("wayland")).unwrap();
     assert_ne!(shown, hidden_display(t.path()));
     assert!(wait_until(Duration::from_secs(3), || !listening()), "the VNC server still runs after the viewer closed");
+    // Nothing was open, so the view is black: it says so.
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Nothing is open"), "{}", String::from_utf8_lossy(&out.stderr));
     Command::new(bin()).arg("stop").env("BACKDESK_RUNTIME_DIR", t.path()).output().unwrap();
 }
 
@@ -86,10 +88,13 @@ fn watch_with_control_lets_input_through() {
         return;
     }
     let t = TestDir::new();
+    let opened = Command::new(bin()).args(["launch", "--wait", "5", "foot"]).env("BACKDESK_RUNTIME_DIR", t.path()).env("BACKDESK_SIZE", "800x600").output().unwrap();
+    assert!(opened.status.success(), "{}", String::from_utf8_lossy(&opened.stderr));
     let out = watch(t.path(), &["--control"], None);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let args = std::fs::read_to_string(t.path().join("args")).unwrap();
     assert!(!args.lines().any(|a| a == "-ViewOnly"), "{args}");
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("Nothing is open"), "a window is open, yet it says nothing is");
     Command::new(bin()).arg("stop").env("BACKDESK_RUNTIME_DIR", t.path()).output().unwrap();
 }
 

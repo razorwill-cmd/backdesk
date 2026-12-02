@@ -289,6 +289,10 @@ async fn watch(d: &Desktop, control: bool, port: u16) -> anyhow::Result<ExitCode
         "watching the hidden desktop on {addr}{}; close the viewer to stop",
         if control { " (your mouse and keyboard reach it)" } else { " (view only)" }
     );
+    // An empty hidden desktop has no wallpaper: the view is plain black, which looks broken unless it is said.
+    if d.desktop_state().await.is_ok_and(|s| s.windows.is_empty()) {
+        eprintln!("Nothing is open on the hidden desktop yet, so the view stays black until something opens there (Claude, or `backdesk launch`).");
+    }
     let mut viewer = tokio::process::Command::new("vncviewer").args(&args).kill_on_drop(true).spawn().context("starting vncviewer")?;
     let status = tokio::select! {
         s = viewer.wait() => s?,
