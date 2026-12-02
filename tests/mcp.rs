@@ -107,9 +107,9 @@ fn cli(dir: &Path, args: &[&str]) {
     assert!(st.success(), "backdesk {args:?} failed");
 }
 
-const ALL_TOOLS: [&str; 11] = [
-    "desktop", "screenshot", "zoom", "wait_for", "pointer", "keyboard", "launch", "browser",
-    "window", "clipboard", "desktop_control",
+const ALL_TOOLS: [&str; 12] = [
+    "desktop", "screenshot", "zoom", "wait_for", "wait_settle", "pointer", "keyboard", "launch",
+    "browser", "window", "clipboard", "desktop_control",
 ];
 
 #[test]
@@ -130,7 +130,7 @@ fn readonly_lists_four_tools() {
     let mut s = Server::spawn(t.path(), &[("BACKDESK_READONLY", "1")]);
     let mut names = s.tool_names();
     names.sort();
-    assert_eq!(names, vec!["desktop", "screenshot", "wait_for", "zoom"]);
+    assert_eq!(names, vec!["desktop", "screenshot", "wait_for", "wait_settle", "zoom"]);
     s.close();
 }
 

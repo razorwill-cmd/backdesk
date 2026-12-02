@@ -1,6 +1,7 @@
 //! Screenshots of the hidden desktop: grim, optional downscaling, crop/zoom.
 
 use std::io::Cursor;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use image::ImageFormat;
@@ -8,6 +9,16 @@ use image::imageops::FilterType;
 
 use crate::session::{SessionInfo, child_command};
 use crate::sway::Rect;
+
+/// Result of waiting for the screen (or region) to stop changing.
+#[derive(Debug, Clone)]
+pub struct SettleResult {
+    pub settled: bool,
+    pub elapsed_ms: u64,
+    pub frames: u32,
+    pub changed: bool,
+    pub shot: Shot,
+}
 
 /// A captured PNG. Screen coordinates of image pixel (ix, iy) are
 /// `origin + (ix, iy) / scale`.
@@ -85,6 +96,52 @@ pub async fn zoom(info: &SessionInfo, x: i32, y: i32, size: (u32, u32)) -> anyho
     let rx = (x - w / 2).clamp(0, ow - w);
     let ry = (y - h / 2).clamp(0, oh - h);
     screenshot(info, Some(Rect { x: rx, y: ry, width: w, height: h }), None).await
+}
+
+/// Polls screenshots until frames stay identical for `quiet` or `timeout` elapses.
+pub async fn wait_settle(
+    info: &SessionInfo,
+    region: Option<Rect>,
+    scale: Option<f64>,
+    quiet: Duration,
+    timeout: Duration,
+) -> anyhow::Result<SettleResult> {
+    let start = Instant::now();
+    let mut last = screenshot(info, region, scale).await?;
+    let mut last_change = Instant::now();
+    let mut frames: u32 = 1;
+    let mut changed = false;
+    let poll = Duration::from_millis(80);
+
+    loop {
+        if last_change.elapsed() >= quiet {
+            return Ok(SettleResult {
+                settled: true,
+                elapsed_ms: start.elapsed().as_millis() as u64,
+                frames,
+                changed,
+                shot: last,
+            });
+        }
+        if start.elapsed() >= timeout {
+            return Ok(SettleResult {
+                settled: false,
+                elapsed_ms: start.elapsed().as_millis() as u64,
+                frames,
+                changed,
+                shot: last,
+            });
+        }
+        let remain = timeout.saturating_sub(start.elapsed());
+        tokio::time::sleep(poll.min(remain)).await;
+        let next = screenshot(info, region, scale).await?;
+        frames += 1;
+        if next.png != last.png {
+            changed = true;
+            last_change = Instant::now();
+        }
+        last = next;
+    }
 }
 
 #[cfg(test)]

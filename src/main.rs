@@ -101,6 +101,15 @@ enum Cmd {
         #[arg(long, default_value_t = 10)]
         timeout: u64,
     },
+    /// Wait until the screen stops changing (settle detection), optionally saving the final PNG.
+    WaitSettle {
+        #[arg(long, default_value_t = 350)]
+        quiet_ms: u64,
+        #[arg(long, default_value_t = 5)]
+        timeout: u64,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Clipboard (needs BACKDESK_CLIPBOARD=1).
     Clipboard {
         #[command(subcommand)]
@@ -442,6 +451,34 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     eprintln!("timed out");
                     return Ok(ExitCode::from(4));
                 }
+            }
+        }
+        Cmd::WaitSettle { quiet_ms, timeout, out } => {
+            let r = d
+                .wait_settle(None, None, Duration::from_millis(quiet_ms), Duration::from_secs(timeout))
+                .await?;
+            if let Some(path) = &out {
+                std::fs::write(path, &r.shot.png)?;
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "settled": r.settled,
+                        "elapsed_ms": r.elapsed_ms,
+                        "frames": r.frames,
+                        "changed": r.changed,
+                        "out": out,
+                    })
+                );
+            } else {
+                println!(
+                    "settled={} elapsed={}ms frames={} changed={}",
+                    r.settled, r.elapsed_ms, r.frames, r.changed
+                );
+            }
+            if !r.settled {
+                return Ok(ExitCode::from(4));
             }
         }
         Cmd::Clipboard { action } => match action {

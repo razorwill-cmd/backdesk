@@ -279,6 +279,17 @@ impl Desktop {
         sway::wait_for(&info, ev, matching, timeout).await
     }
 
+    pub async fn wait_settle(
+        &self,
+        region: Option<Rect>,
+        scale: Option<f64>,
+        quiet: Duration,
+        timeout: Duration,
+    ) -> anyhow::Result<capture::SettleResult> {
+        let info = self.session().await?;
+        capture::wait_settle(&info, region, scale, quiet, timeout).await
+    }
+
     // ---- act: pointer ----
 
     pub async fn pointer_move(&self, x: i32, y: i32, then: Then) -> anyhow::Result<ActResult> {

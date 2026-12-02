@@ -69,7 +69,7 @@ tigervnc-viewer` (see [Watching it live](#watching-it-live)).
 
 ## Using it
 
-MCP agents use the tools: `desktop`, `screenshot`, `zoom`, `wait_for`, `pointer`,
+MCP agents use the tools: `desktop`, `screenshot`, `zoom`, `wait_for`, `wait_settle`, `pointer`,
 `keyboard`, `launch`, `browser`, `window`, `clipboard`, `desktop_control`. Action
 tools take `then: "screenshot"` to return the result in the same call.
 

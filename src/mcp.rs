@@ -19,7 +19,7 @@ use crate::sway::{Rect, WaitEvent};
 pub const INSTRUCTIONS: &str = "backdesk is your private, invisible desktop (headless Sway). It is isolated from the user's screen. Start GUI programs only with the launch or browser tools, or from the shell with `backdesk run -- <cmd>`; never start GUI programs directly from the shell — they would open on the user's real screen. Coordinates are screen pixels of the hidden desktop.";
 
 /// Tools that only observe; the only ones offered in read-only mode.
-pub const OBSERVE_TOOLS: [&str; 4] = ["desktop", "screenshot", "zoom", "wait_for"];
+pub const OBSERVE_TOOLS: [&str; 5] = ["desktop", "screenshot", "zoom", "wait_for", "wait_settle"];
 
 type ToolResult = Result<CallToolResult, ErrorData>;
 
@@ -62,6 +62,18 @@ pub struct WaitArgs {
     pub matching: Option<String>,
     /// Default 10.
     pub timeout_secs: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct WaitSettleArgs {
+    /// How long the screen must stay unchanged (ms). Default 350.
+    pub quiet_ms: Option<u64>,
+    /// Maximum seconds to wait. Default 5.
+    pub timeout_secs: Option<u64>,
+    /// Optional region to watch, in screen pixels.
+    pub region: Option<RegionArg>,
+    /// Optional downscale factor (0-1).
+    pub scale: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
@@ -268,6 +280,24 @@ impl BackdeskServer {
                 serde_json::to_string_pretty(&w).unwrap_or_default(),
             )]),
             Ok(None) => CallToolResult::success(vec![ContentBlock::text("timed out; no matching event")]),
+            Err(e) => err(e),
+        })
+    }
+
+    #[tool(description = "Wait until the screen stops changing (settle detection), then return the settled screenshot and timing stats.")]
+    async fn wait_settle(&self, Parameters(a): Parameters<WaitSettleArgs>) -> ToolResult {
+        let quiet = Duration::from_millis(a.quiet_ms.unwrap_or(350).clamp(50, 10_000));
+        let timeout = Duration::from_secs(a.timeout_secs.unwrap_or(5).clamp(1, 60));
+        let region = a.region.map(|r| Rect { x: r.x, y: r.y, width: r.width, height: r.height });
+        self.note(match self.desktop.wait_settle(region, a.scale, quiet, timeout).await {
+            Ok(r) => {
+                let mut c = vec![ContentBlock::text(format!(
+                    "settled={} elapsed={}ms frames={} changed={}",
+                    r.settled, r.elapsed_ms, r.frames, r.changed
+                ))];
+                c.extend(shot_content(&r.shot));
+                CallToolResult::success(c)
+            }
             Err(e) => err(e),
         })
     }
