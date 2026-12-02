@@ -72,6 +72,25 @@ backdesk stop                        # emergency stop
 GUI programs started from an ordinary shell would open on **your** screen. Always
 go through `launch`, `browser` or `backdesk run`.
 
+### Watching it live
+
+You can view the hidden desktop at any time with a VNC viewer such as TigerVNC: what
+Claude does shows up as it happens. The VNC server runs inside the hidden desktop, on
+this computer only.
+
+```sh
+sudo apt install wayvnc tigervnc-viewer                # once
+backdesk run -- wayvnc 127.0.0.1 5901                  # in its own terminal; runs until stopped
+vncviewer -ViewOnly -RemoteResize=0 127.0.0.1:5901     # the live view
+pkill wayvnc                                           # when you're done
+```
+
+- `-ViewOnly` only watches. Without it, your clicks and typing go into the hidden
+  desktop too, which can get in Claude's way.
+- `-RemoteResize=0` keeps the desktop its own size when you resize the viewer window.
+- wayvnc listens on `127.0.0.1` only, with no password, so any program you run on this
+  computer could connect. Don't give it another address.
+
 ## Secrets
 
 Claude can type a password it is never told. Put it in
@@ -132,7 +151,7 @@ Ordered by expected gain, each measured against the baseline:
 5. **Recipes** — reuse action sequences that worked.
 6. **Desktop-app element trees** through the accessibility service.
 
-Also planned: `backdesk watch`, a live view of the hidden desktop for you.
+Also planned: `backdesk watch`, the live view above in one command.
 
 ## Development
 
