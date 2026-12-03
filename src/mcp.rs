@@ -19,7 +19,7 @@ use crate::sway::{Rect, WaitEvent};
 pub const INSTRUCTIONS: &str = "backdesk is your private, invisible desktop (headless Sway). It is isolated from the user's screen. Start GUI programs only with the launch or browser tools, or from the shell with `backdesk run -- <cmd>`; never start GUI programs directly from the shell — they would open on the user's real screen. Coordinates are screen pixels of the hidden desktop.";
 
 /// Tools that only observe (or self-gate write sub-actions); offered in read-only mode.
-pub const OBSERVE_TOOLS: [&str; 6] = ["desktop", "screenshot", "zoom", "wait_for", "wait_settle", "page"];
+pub const OBSERVE_TOOLS: [&str; 7] = ["desktop", "screenshot", "zoom", "wait_for", "wait_settle", "page", "a11y"];
 
 type ToolResult = Result<CallToolResult, ErrorData>;
 
@@ -216,6 +216,49 @@ pub enum ControlAction {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ControlArgs {
     pub action: ControlAction,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct A11yArgs {
+    /// Optional case-insensitive substring filter on application name.
+    pub app: Option<String>,
+    /// Optional case-insensitive substring filter on accessibility role (e.g. "button", "text", "menu item").
+    pub role: Option<String>,
+    /// Optional case-insensitive substring filter on element name or role.
+    pub search: Option<String>,
+    /// Max elements to return (default 200, max 500).
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RecipeAction {
+    List,
+    Show,
+    Save,
+    Run,
+    Delete,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RecipeArgs {
+    pub action: RecipeAction,
+    /// Recipe name (1..64 ASCII letters, digits, '-' or '_'). Required for show, save, run, delete.
+    pub name: Option<String>,
+    /// Optional human-readable description (for save).
+    pub description: Option<String>,
+    /// JSON array of MacroStep objects, optionally containing `{{var}}` placeholders (for save).
+    pub steps: Option<serde_json::Value>,
+    /// Key-value map of `{{var}}` substitutions (for run).
+    pub vars: Option<std::collections::HashMap<String, String>>,
+    /// Stop early if a new window appears (for save; default true).
+    pub stop_on_new_window: Option<bool>,
+    /// Stop early if focused window changes (for save; default false).
+    pub stop_on_window_change: Option<bool>,
+    /// Stop early if a step causes no visual change (for save; default false).
+    pub stop_on_no_change: Option<bool>,
+    /// Follow-up after running a recipe.
+    pub then: Option<Then>,
 }
 
 fn err(e: anyhow::Error) -> CallToolResult {
@@ -442,6 +485,78 @@ impl BackdeskServer {
             on_no_change: a.stop_on_no_change.unwrap_or(false),
         };
         self.done(self.desktop.run_macro(a.steps, stop, a.then.unwrap_or_default()).await)
+    }
+
+    #[tool(description = "Inspect native Linux desktop windows via AT-SPI2 accessibility tree: returns visible widgets (buttons, inputs, tabs, menu items) with roles, states, and exact screen pixel coordinates.")]
+    async fn a11y(&self, Parameters(a): Parameters<A11yArgs>) -> ToolResult {
+        let q = crate::a11y::A11yQuery {
+            app: a.app,
+            role: a.role,
+            search: a.search,
+            limit: a.limit.unwrap_or(200).clamp(1, 500),
+        };
+        self.note(match self.desktop.a11y_tree(&q).await {
+            Ok(tree) => CallToolResult::success(vec![ContentBlock::text(
+                serde_json::to_string_pretty(&tree).unwrap_or_default(),
+            )]),
+            Err(e) => err(e),
+        })
+    }
+
+    #[tool(description = "Manage and run reusable named macro recipes (~/.config/backdesk/recipes/<name>.json) with optional {{var}} substitution: list, show, save, run, or delete.")]
+    async fn recipe(&self, Parameters(a): Parameters<RecipeArgs>) -> ToolResult {
+        match a.action {
+            RecipeAction::List => self.note(match crate::recipes::list() {
+                Ok(items) => CallToolResult::success(vec![ContentBlock::text(
+                    serde_json::to_string_pretty(&items).unwrap_or_default(),
+                )]),
+                Err(e) => err(e),
+            }),
+            RecipeAction::Show => self.note(match a.name.as_deref() {
+                Some(name) => match crate::recipes::load(name) {
+                    Ok(r) => CallToolResult::success(vec![ContentBlock::text(
+                        serde_json::to_string_pretty(&r).unwrap_or_default(),
+                    )]),
+                    Err(e) => err(e),
+                },
+                None => err(anyhow::anyhow!("show requires name")),
+            }),
+            RecipeAction::Save => self.note(match (a.name, a.steps) {
+                (Some(name), Some(steps)) => {
+                    let r = crate::recipes::Recipe {
+                        name: name.clone(),
+                        description: a.description,
+                        steps,
+                        stop_on_new_window: a.stop_on_new_window.unwrap_or(true),
+                        stop_on_window_change: a.stop_on_window_change.unwrap_or(false),
+                        stop_on_no_change: a.stop_on_no_change.unwrap_or(false),
+                    };
+                    match crate::recipes::save(&r) {
+                        Ok(p) => CallToolResult::success(vec![ContentBlock::text(format!(
+                            "saved recipe '{name}' to {}",
+                            p.display()
+                        ))]),
+                        Err(e) => err(e),
+                    }
+                }
+                _ => err(anyhow::anyhow!("save requires name and steps")),
+            }),
+            RecipeAction::Delete => self.note(match a.name.as_deref() {
+                Some(name) => match crate::recipes::delete(name) {
+                    Ok(true) => CallToolResult::success(vec![ContentBlock::text(format!("deleted recipe '{name}'"))]),
+                    Ok(false) => CallToolResult::success(vec![ContentBlock::text(format!("recipe '{name}' did not exist"))]),
+                    Err(e) => err(e),
+                },
+                None => err(anyhow::anyhow!("delete requires name")),
+            }),
+            RecipeAction::Run => match a.name.as_deref() {
+                Some(name) => {
+                    let vars = a.vars.unwrap_or_default();
+                    self.done(self.desktop.run_recipe(name, &vars, a.then.unwrap_or_default()).await)
+                }
+                None => self.note(err(anyhow::anyhow!("run requires name"))),
+            },
+        }
     }
 
     #[tool(description = "Start, stop (stays stopped until start), or reset (fresh empty desktop) the hidden desktop. If the user stopped it, only the user can start it again.")]

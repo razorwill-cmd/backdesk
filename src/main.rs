@@ -128,6 +128,22 @@ enum Cmd {
         #[arg(long)]
         stop_on_no_change: bool,
     },
+    /// Inspect native desktop windows via AT-SPI2 accessibility tree.
+    A11y {
+        #[arg(long)]
+        app: Option<String>,
+        #[arg(long)]
+        role: Option<String>,
+        #[arg(long)]
+        search: Option<String>,
+        #[arg(long, default_value_t = 200)]
+        limit: usize,
+    },
+    /// Manage and run reusable named macro recipes (~/.config/backdesk/recipes).
+    Recipe {
+        #[command(subcommand)]
+        action: RecipeCmd,
+    },
     /// Clipboard (needs BACKDESK_CLIPBOARD=1).
     Clipboard {
         #[command(subcommand)]
@@ -224,6 +240,26 @@ enum PageCmd {
     Eval {
         expression: String,
     },
+}
+
+#[derive(Subcommand)]
+enum RecipeCmd {
+    List,
+    Show { name: String },
+    Save {
+        name: String,
+        /// JSON array of macro steps (may include `{{var}}` placeholders).
+        steps_json: String,
+        #[arg(long)]
+        description: Option<String>,
+    },
+    Run {
+        name: String,
+        /// Variable substitutions as KEY=VALUE (repeatable).
+        #[arg(long = "var", value_name = "KEY=VALUE")]
+        vars: Vec<String>,
+    },
+    Delete { name: String },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -542,6 +578,47 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let r = d.run_macro(steps, stop, Then::None).await?;
             print_act(&r, json);
         }
+        Cmd::A11y { app, role, search, limit } => {
+            let q = backdesk::a11y::A11yQuery { app, role, search, limit };
+            let tree = d.a11y_tree(&q).await?;
+            println!("{}", serde_json::to_string_pretty(&tree)?);
+        }
+        Cmd::Recipe { action } => match action {
+            RecipeCmd::List => {
+                let items = backdesk::recipes::list()?;
+                println!("{}", serde_json::to_string_pretty(&items)?);
+            }
+            RecipeCmd::Show { name } => {
+                let r = backdesk::recipes::load(&name)?;
+                println!("{}", serde_json::to_string_pretty(&r)?);
+            }
+            RecipeCmd::Save { name, steps_json, description } => {
+                let steps: serde_json::Value = serde_json::from_str(&steps_json).context("parsing recipe steps JSON")?;
+                let r = backdesk::recipes::Recipe {
+                    name: name.clone(),
+                    description,
+                    steps,
+                    stop_on_new_window: true,
+                    stop_on_window_change: false,
+                    stop_on_no_change: false,
+                };
+                let p = backdesk::recipes::save(&r)?;
+                println!("saved recipe '{name}' to {}", p.display());
+            }
+            RecipeCmd::Run { name, vars } => {
+                let mut map = std::collections::HashMap::new();
+                for kv in vars {
+                    let (k, v) = kv.split_once('=').ok_or_else(|| anyhow::anyhow!("expected KEY=VALUE, got {kv:?}"))?;
+                    map.insert(k.to_string(), v.to_string());
+                }
+                let r = d.run_recipe(&name, &map, Then::None).await?;
+                print_act(&r, json);
+            }
+            RecipeCmd::Delete { name } => {
+                let removed = backdesk::recipes::delete(&name)?;
+                println!("{}", if removed { format!("deleted recipe '{name}'") } else { format!("recipe '{name}' not found") });
+            }
+        },
         Cmd::Clipboard { action } => match action {
             ClipCmd::Read => print!("{}", d.clipboard_read().await?),
             ClipCmd::Write { text } => print_act(&d.clipboard_write(&text).await?, json),

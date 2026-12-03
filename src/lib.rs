@@ -1,3 +1,4 @@
+pub mod a11y;
 pub mod agent;
 pub mod capture;
 pub mod cdp;
@@ -8,6 +9,7 @@ pub mod ipc;
 pub mod journal;
 pub mod keys;
 pub mod mcp;
+pub mod recipes;
 pub mod secrets;
 pub mod session;
 pub mod sway;

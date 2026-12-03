@@ -14,8 +14,17 @@ Khallouki (MIT), which does this for Hyprland.
 
 ## Install
 
+**Option 1 — Pre-built Linux binary (no Rust required):**
+Download the latest `backdesk-v*-linux-x86_64.tar.gz` from [GitHub Releases](https://github.com/razorwill-cmd/backdesk/releases), extract `backdesk` onto your `PATH` (e.g. `~/.local/bin/`), and install the runtime dependencies:
+
 ```sh
-sudo apt install sway grim wl-clipboard foot   # runtime dependencies
+sudo apt install sway grim wl-clipboard foot python3-gi gir1.2-atspi-2.0
+backdesk doctor
+```
+
+**Option 2 — Build from source:**
+```sh
+sudo apt install sway grim wl-clipboard foot python3-gi gir1.2-atspi-2.0
 cargo install --path .
 backdesk doctor                                 # checks everything, incl. a test desktop
 ```
@@ -70,7 +79,7 @@ tigervnc-viewer` (see [Watching it live](#watching-it-live)).
 ## Using it
 
 MCP agents use the tools: `desktop`, `screenshot`, `zoom`, `wait_for`, `wait_settle`, `page`,
-`run_macro`, `pointer`, `keyboard`, `launch`, `browser`, `window`, `clipboard`, `desktop_control`.
+`a11y`, `run_macro`, `recipe`, `pointer`, `keyboard`, `launch`, `browser`, `window`, `clipboard`, `desktop_control`.
 Action tools take `then: "screenshot" | "settle_screenshot" | "diff" | "desktop"` to return
 the result (or just the changed-region crop) in the same call.
 

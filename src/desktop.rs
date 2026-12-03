@@ -848,6 +848,32 @@ impl Desktop {
         .await
     }
 
+    // ---- native desktop element tree (AT-SPI2) ----
+
+    pub async fn a11y_tree(&self, query: &crate::a11y::A11yQuery) -> anyhow::Result<crate::a11y::A11yTree> {
+        let info = self.session().await?;
+        crate::a11y::inspect(&info.env, query).await
+    }
+
+    // ---- reusable recipes ----
+
+    pub async fn run_recipe(
+        &self,
+        name: &str,
+        vars: &std::collections::HashMap<String, String>,
+        then: Then,
+    ) -> anyhow::Result<ActResult> {
+        self.ensure_writable()?;
+        let recipe = crate::recipes::load(name)?;
+        let steps = crate::recipes::resolve_steps(&recipe, vars)?;
+        let stop = MacroStop {
+            on_new_window: recipe.stop_on_new_window,
+            on_window_change: recipe.stop_on_window_change,
+            on_no_change: recipe.stop_on_no_change,
+        };
+        self.run_macro(steps, stop, then).await
+    }
+
     // ---- lifecycle ----
 
     /// Explicit start: clears an emergency stop.
